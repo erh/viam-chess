@@ -75,6 +75,17 @@ func TestG2ConfigOptions(t *testing.T) {
 		t.Fatal("expected an error for an unknown gripper-api")
 	}
 
+	deps, _, err := base.Validate("x")
+	if err != nil || !contains(deps, "rdk:service:motion/builtin") {
+		t.Fatalf("default motion dep: %v %v", deps, err)
+	}
+	c = base
+	c.Motion = "motion-safe"
+	deps, _, err = c.Validate("x")
+	if err != nil || !contains(deps, "rdk:service:motion/motion-safe") || contains(deps, "rdk:service:motion/builtin") {
+		t.Fatalf("motion dep: %v %v", deps, err)
+	}
+
 	c = base
 	c.Engine = "none"
 	if !c.engineDisabled() || base.engineDisabled() {
@@ -95,4 +106,13 @@ func TestZOffset(t *testing.T) {
 	if off, err := s.zOffset(); err != nil || off != 601 {
 		t.Fatalf("board-relative-z: %v %v", off, err)
 	}
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }

@@ -193,7 +193,7 @@ func NewChess(ctx context.Context, deps resource.Dependencies, name resource.Nam
 		return nil, err
 	}
 
-	s.motion, err = motion.FromProvider(deps, "builtin")
+	s.motion, err = motion.FromProvider(deps, conf.motionName())
 	if err != nil {
 		return nil, err
 	}

@@ -65,6 +65,10 @@ type ChessConfig struct {
 	// get_gripper and gripper DoCommand set) or "standard" (only the gripper
 	// API: Open to release, Grab to pick up).
 	GripperAPI string `json:"gripper-api,omitempty"`
+
+	// Motion is the motion service to plan with; default "builtin". Point it at e.g. an
+	// erh:vmodutils:motion-with-obstacles service to avoid what a camera sees.
+	Motion string `json:"motion,omitempty"`
 	// NoOrientationTweaks turns off the extra gripper tilt the xArm rig uses
 	// for far (x > 300) and right-side (y < -300) squares, which only makes
 	// sense in that rig's world frame.
@@ -79,6 +83,13 @@ func (cfg *ChessConfig) safeZ() float64 {
 		return defaultSafeZ
 	}
 	return cfg.SafeZ
+}
+
+func (cfg *ChessConfig) motionName() string {
+	if cfg.Motion == "" {
+		return "builtin"
+	}
+	return cfg.Motion
 }
 
 func (cfg *ChessConfig) standardGripper() bool {
@@ -204,7 +215,7 @@ func (cfg *ChessConfig) Validate(path string) ([]string, []string, error) {
 		return nil, nil, fmt.Errorf("need a pose-start")
 	}
 
-	deps := []string{cfg.PieceFinder, cfg.Arm, cfg.Gripper, cfg.PoseStart, motion.Named("builtin").String()}
+	deps := []string{cfg.PieceFinder, cfg.Arm, cfg.Gripper, cfg.PoseStart, motion.Named(cfg.motionName()).String()}
 
 	if cfg.Camera != "" {
 		deps = append(deps, cfg.Camera)
