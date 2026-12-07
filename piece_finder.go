@@ -1178,17 +1178,27 @@ func (bc *PieceFinder) CaptureAllFromCamera(ctx context.Context, cameraName stri
 	ret.Objects = make([]*viz.Object, len(squares))
 	ret.Detections = make([]objectdetection.Detection, len(squares)*2)
 
-	eg2, egCtx2 := errgroup.WithContext(ctx)
+	// One frame-system call for the camera's pose in the world, then do every square's
+	// transforms locally. Two RPCs per square (128 per capture, 16 at a time) overran
+	// viam-server's 100-concurrent-request limit on RobotService, which also rejected other
+	// clients' session heartbeats and stopped their bases.
+	camInWorld, err := bc.rfs.TransformPose(ctx,
+		referenceframe.NewPoseInFrame(bc.conf.Input, spatialmath.NewZeroPose()), "world", nil)
+	if err != nil {
+		span2.End()
+		return ret, err
+	}
+	camToWorld := camInWorld.Pose()
+	worldToCam := spatialmath.PoseInverse(camToWorld)
+
+	eg2, _ := errgroup.WithContext(ctx)
 	eg2.SetLimit(16)
 	for i, s := range squares {
 		i, s := i, s
 		eg2.Go(func() error {
-			worldPc, err := bc.rfs.TransformPointCloud(egCtx2, s.pc, bc.conf.Input, "world")
-			if err != nil {
+			worldPc := pointcloud.NewBasicEmpty()
+			if err := pointcloud.ApplyOffset(s.pc, camToWorld, worldPc); err != nil {
 				return err
-			}
-			if worldPc == nil {
-				return fmt.Errorf("why is pc nil")
 			}
 
 			label := fmt.Sprintf("%s-%d", s.name, s.color)
@@ -1203,14 +1213,7 @@ func (bc *PieceFinder) CaptureAllFromCamera(ctx context.Context, cameraName stri
 			ret.Detections[i*2] = objectdetection.NewDetectionWithoutImgBounds(s.originalBounds, 1, label)
 
 			highPointInWorld := GetPickupCenter(o)
-			highPointInCam, err := bc.rfs.TransformPose(egCtx2,
-				referenceframe.NewPoseInFrame("world", spatialmath.NewPoseFromPoint(highPointInWorld)),
-				bc.conf.Input,
-				nil)
-			if err != nil {
-				return err
-			}
-			highPoint := highPointInCam.Pose().Point()
+			highPoint := spatialmath.Compose(worldToCam, spatialmath.NewPoseFromPoint(highPointInWorld)).Point()
 
 			highX, highY, err := bc.props.PointToPixel(r3.Vector{X: highPoint.X, Y: highPoint.Y, Z: highPoint.Z})
 			if err != nil {
