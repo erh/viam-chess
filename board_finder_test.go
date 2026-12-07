@@ -270,6 +270,22 @@ func TestFindBoardCorners(t *testing.T) {
 			},
 			tolerance: 3.5,
 		},
+		{
+			// AgiBot G2 head camera (640x400), looking down at ~45 degrees from
+			// ~80 cm. Unlike the overhead captures above, the board is small
+			// (~170 px, ~21 px squares), seen in perspective, surrounded by
+			// carpet, and its a/b-file bottom corner is hidden behind the
+			// right gripper, so BR is estimated from the visible grid lines.
+			// Fails today: see the PR for why.
+			inputFile: "data/board27.jpg",
+			expectedCorners: []image.Point{
+				{245, 148}, // top-left
+				{402, 141}, // top-right
+				{433, 310}, // bottom-right (occluded, estimated)
+				{243, 312}, // bottom-left
+			},
+			tolerance: 8,
+		},
 	}
 
 	for _, tc := range testCases {
