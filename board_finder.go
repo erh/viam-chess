@@ -19,15 +19,15 @@ func findBoard(img image.Image) ([]image.Point, error) {
 	if corners, ok := findSmallBoard(img, makeGrayImage(img)); ok {
 		return corners, nil
 	}
-	if corners, ok := findBoardGrid(img, false); ok {
+	if corners, ok := findBoardGrid(img, gridOptions{}); ok {
 		return corners, nil
 	}
 	return defaultCorners(bounds.Dx(), bounds.Dy()), nil
 }
 
 // findBoardGrid finds the board corners with a Hough grid fit; ok is false
-// when no plausible grid was found. permissive skips the strict Hough vote
-// threshold, for images whose edges are known to be soft (e.g. upsampled).
+// when no plausible grid was found. Options are for callers that know more
+// about the image than the overhead default (see gridOptions).
 // 1. Convert to grayscale
 // 2. Detect edges with Sobel
 // 3. Find lines with Hough transform
@@ -35,7 +35,7 @@ func findBoard(img image.Image) ([]image.Point, error) {
 // 5. Find border pair by fitting a regular 8-interval grid
 // 6. Refine border lines using Theil-Sen estimator on edge pixels
 // 7. Compute corners as line intersections
-func findBoardGrid(img image.Image, permissive bool) ([]image.Point, bool) {
+func findBoardGrid(img image.Image, opts gridOptions) ([]image.Point, bool) {
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 
@@ -47,7 +47,7 @@ func findBoardGrid(img image.Image, permissive bool) ([]image.Point, bool) {
 	// strict first, fall back to permissive — the downstream merge/filter and
 	// 8-interval grid fit still pick the right pair from the noisier output.
 	var lines []Line
-	if !permissive {
+	if !opts.permissive {
 		lines = houghLineDetection(sobel, width, height, 90, 100)
 	}
 	if len(lines) < 4 {
@@ -87,8 +87,8 @@ func findBoardGrid(img image.Image, permissive bool) ([]image.Point, bool) {
 		return nil, false
 	}
 
-	topLine, bottomLine := findBorderPair(hLines, midX, midY, height, true)
-	leftLine, rightLine := findBorderPair(vLines, midX, midY, width, false)
+	topLine, bottomLine := findBorderPair(hLines, midX, midY, height, true, opts.squarePx)
+	leftLine, rightLine := findBorderPair(vLines, midX, midY, width, false, opts.squarePx)
 
 	topLine = refineLineLocal(topLine, sobel, width, height, 80)
 	bottomLine = refineLineLocal(bottomLine, sobel, width, height, 80)
@@ -110,6 +110,17 @@ func findBoardGrid(img image.Image, permissive bool) ([]image.Point, bool) {
 // FindBoard is an exported version of findBoard for testing
 func FindBoard(img image.Image) ([]image.Point, error) {
 	return findBoard(img)
+}
+
+// gridOptions tune findBoardGrid for images that aren't a raw overhead capture.
+type gridOptions struct {
+	// permissive skips the strict Hough vote threshold, for images whose edges
+	// are known to be soft (e.g. upsampled).
+	permissive bool
+	// squarePx, when > 0, is the known square size: grid fits whose spacing is
+	// more than 15% away from it are not considered. This keeps the fit off
+	// look-alike outlines such as the edge of the mat under the board.
+	squarePx float64
 }
 
 type refinePoint struct{ x, y float64 }
@@ -164,7 +175,7 @@ func filterIsolatedLines(lines []lineWithPos, threshold float64) []lineWithPos {
 // grid. This allows extrapolation to non-detected positions when only interior lines are
 // visible (e.g., chess pieces occlude the outer row boundaries). After picking the best
 // alignment, the spacing/offset are refit by weighted least squares for sub-pixel accuracy.
-func findBorderPair(lines []lineWithPos, midX, midY, imageBound int, isHorizontal bool) (Line, Line) {
+func findBorderPair(lines []lineWithPos, midX, midY, imageBound int, isHorizontal bool, squarePx float64) (Line, Line) {
 	sort.Slice(lines, func(i, j int) bool { return lines[i].pos < lines[j].pos })
 
 	if len(lines) <= 2 {
@@ -184,6 +195,9 @@ func findBorderPair(lines []lineWithPos, midX, midY, imageBound int, isHorizonta
 			for nij := 1; nij <= intervals; nij++ {
 				spacing := (lines[j].pos - lines[i].pos) / float64(nij)
 				if spacing < 30 {
+					continue
+				}
+				if squarePx > 0 && math.Abs(spacing-squarePx) > 0.15*squarePx {
 					continue
 				}
 

@@ -154,7 +154,7 @@ func findSmallBoard(img image.Image, gray [][]int) ([]image.Point, bool) {
 	if debugFind {
 		_ = rimage.WriteImageToFile("/tmp/small_warped.png", warped)
 	}
-	wc, ok := findBoardGrid(warped, true)
+	wc, ok := findBoardGrid(warped, gridOptions{permissive: true, squarePx: s})
 	if !ok {
 		if debugFind {
 			fmt.Fprintf(os.Stderr, "[small] no grid found in rectified image\n")

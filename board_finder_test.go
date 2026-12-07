@@ -286,6 +286,20 @@ func TestFindBoardCorners(t *testing.T) {
 			},
 			tolerance: 5,
 		},
+		{
+			// Same G2 head camera, robot standing farther back with both arms
+			// raised beside the board: ~18 px squares, board turned ~10 degrees,
+			// all four corners visible. The rectified view's grid fit used to
+			// lock onto the mat's outline here instead of the board's.
+			inputFile: "data/board28.jpg",
+			expectedCorners: []image.Point{
+				{340, 157}, // top-left
+				{477, 175}, // top-right
+				{475, 318}, // bottom-right
+				{309, 284}, // bottom-left
+			},
+			tolerance: 4,
+		},
 	}
 
 	for _, tc := range testCases {
