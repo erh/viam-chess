@@ -3,6 +3,8 @@ package viamchess
 import (
 	"context"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,6 +42,7 @@ func (s *viamChessChess) movePieceWithPickupZ(ctx context.Context, data viscaptu
 	defer span.End()
 
 	s.logger.Infof("movePiece called: %s -> %s", from, to)
+	s.updateBoardZ(data)
 	if to != "-" && to[0] != 'X' {
 		occupied := false
 		var capturedPiece chess.Piece
@@ -109,7 +112,7 @@ func (s *viamChessChess) movePieceWithPickupZ(ctx context.Context, data viscaptu
 			return err
 		}
 
-		err = s.moveGripper(ctx, r3.Vector{X: xy.X, Y: xy.Y, Z: safeZ})
+		err = s.moveGripper(ctx, r3.Vector{X: xy.X, Y: xy.Y, Z: s.conf.safeZ()})
 		if err != nil {
 			return err
 		}
@@ -142,7 +145,7 @@ func (s *viamChessChess) movePieceWithPickupZ(ctx context.Context, data viscaptu
 			return errExec(fmt.Errorf("couldn't grab piece at %s after 2 attempts", from))
 		}
 
-		err = s.moveGripper(ctx, r3.Vector{X: xy.X, Y: xy.Y, Z: safeZ})
+		err = s.moveGripper(ctx, r3.Vector{X: xy.X, Y: xy.Y, Z: s.conf.safeZ()})
 		if err != nil {
 			return err
 		}
@@ -197,7 +200,7 @@ func (s *viamChessChess) movePieceWithPickupZ(ctx context.Context, data viscaptu
 			}
 		}
 
-		err := s.moveGripper(ctx, r3.Vector{X: destXY.X, Y: destXY.Y, Z: safeZ})
+		err := s.moveGripper(ctx, r3.Vector{X: destXY.X, Y: destXY.Y, Z: s.conf.safeZ()})
 		if err != nil {
 			return err
 		}
@@ -207,12 +210,11 @@ func (s *viamChessChess) movePieceWithPickupZ(ctx context.Context, data viscaptu
 			return err
 		}
 
-		_, err = s.gripper.DoCommand(ctx, map[string]interface{}{"set": s.conf.gripperOpenPos()})
-		if err != nil {
-			return errExec(err)
+		if err := s.releasePiece(ctx); err != nil {
+			return err
 		}
 
-		err = s.moveGripper(ctx, r3.Vector{X: destXY.X, Y: destXY.Y, Z: safeZ})
+		err = s.moveGripper(ctx, r3.Vector{X: destXY.X, Y: destXY.Y, Z: s.conf.safeZ()})
 		if err != nil {
 			return err
 		}
@@ -248,8 +250,62 @@ func (s *viamChessChess) setupGripper(ctx context.Context) error {
 	ctx, span := trace.StartSpan(ctx, "setupGripper")
 	defer span.End()
 
+	if s.conf.standardGripper() {
+		return errExec(s.gripper.Open(ctx, nil))
+	}
 	_, err := s.arm.DoCommand(ctx, map[string]interface{}{"move_gripper": s.conf.gripperOpenPos()})
 	return errExec(err)
+}
+
+// releasePiece opens the gripper over the destination.
+func (s *viamChessChess) releasePiece(ctx context.Context) error {
+	if s.conf.standardGripper() {
+		return errExec(s.gripper.Open(ctx, nil))
+	}
+	_, err := s.gripper.DoCommand(ctx, map[string]interface{}{"set": s.conf.gripperOpenPos()})
+	return errExec(err)
+}
+
+// boardSurfaceZ is the median world z of the empty squares' centers: the board
+// surface, when the piece-finder's point clouds are in a frame whose z is up.
+func boardSurfaceZ(data viscapture.VisCapture) (float64, bool) {
+	var zs []float64
+	for _, o := range data.Objects {
+		if o == nil || o.Geometry == nil || !strings.HasSuffix(o.Geometry.Label(), "-0") {
+			continue
+		}
+		md := o.MetaData()
+		zs = append(zs, md.Center().Z)
+	}
+	if len(zs) < 4 {
+		return 0, false
+	}
+	sort.Float64s(zs)
+	return zs[len(zs)/2], true
+}
+
+// updateBoardZ refreshes boardZ from a capture, for board-relative-z.
+func (s *viamChessChess) updateBoardZ(data viscapture.VisCapture) {
+	if !s.conf.BoardRelativeZ {
+		return
+	}
+	if z, ok := boardSurfaceZ(data); ok {
+		if !s.boardZKnown || math.Abs(z-s.boardZ) > 5 {
+			s.logger.Infof("board surface at world z=%.1f", z)
+		}
+		s.boardZ, s.boardZKnown = z, true
+	}
+}
+
+// zOffset is what to add to a board-relative height to get world z.
+func (s *viamChessChess) zOffset() (float64, error) {
+	if !s.conf.BoardRelativeZ {
+		return 0, nil
+	}
+	if !s.boardZKnown {
+		return 0, errExec(fmt.Errorf("board-relative-z is set but the board surface height isn't known yet (no empty squares seen)"))
+	}
+	return s.boardZ, nil
 }
 
 // pickupThetaOffset is added to the wrist (6th joint) Theta when descending to
@@ -288,24 +344,35 @@ func (s *viamChessChess) moveGripperWithTheta(ctx context.Context, p r3.Vector, 
 	ctx, span := trace.StartSpan(ctx, "moveGripper")
 	defer span.End()
 
+	if s.startPose == nil {
+		return errExec(fmt.Errorf("no start pose yet: go to pose-start before moving the gripper"))
+	}
+	off, err := s.zOffset()
+	if err != nil {
+		return err
+	}
+	p.Z += off
+
 	orientation := &spatialmath.OrientationVectorDegrees{
 		OZ:    -1,
 		Theta: s.startPose.Pose().Orientation().OrientationVectorDegrees().Theta - 180 + thetaOffset,
 	}
 
-	if p.X > 300 {
-		orientation.OX = (p.X - 300) / 1000
-	}
+	if !s.conf.NoOrientationTweaks {
+		if p.X > 300 {
+			orientation.OX = (p.X - 300) / 1000
+		}
 
-	if p.Y < -300 {
-		orientation.OY = (p.Y + 300) / 300
-		orientation.OX += .2
+		if p.Y < -300 {
+			orientation.OY = (p.Y + 300) / 300
+			orientation.OX += .2
+		}
 	}
 
 	myPose := spatialmath.NewPose(p, orientation)
 	myConstraints := &motionplan.Constraints{}
 	myConstraints.AddOrientationConstraint(motionplan.OrientationConstraint{OrientationToleranceDegs: 45})
-	_, err := s.motion.Move(ctx, motion.MoveReq{
+	_, err = s.motion.Move(ctx, motion.MoveReq{
 		ComponentName: s.conf.Gripper,
 		Destination:   referenceframe.NewPoseInFrame("world", myPose),
 		Constraints:   myConstraints,
@@ -320,6 +387,9 @@ func (s *viamChessChess) myGrab(ctx context.Context) (bool, error) {
 	got, err := s.gripper.Grab(ctx, nil)
 	if err != nil {
 		return false, errExec(err)
+	}
+	if s.conf.standardGripper() {
+		return got, nil
 	}
 
 	time.Sleep(300 * time.Millisecond)
