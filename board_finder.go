@@ -10,7 +10,24 @@ import (
 
 var debugFind = os.Getenv("DEBUG_FIND") != ""
 
-// findBoard finds the four corners of the chess board.
+// findBoard finds the four corners of the chess board, ordered top-left,
+// top-right, bottom-right, bottom-left. A small board seen in perspective is
+// handled by findSmallBoard (see board_finder_small.go); everything else goes
+// straight to findBoardGrid.
+func findBoard(img image.Image) ([]image.Point, error) {
+	bounds := img.Bounds()
+	if corners, ok := findSmallBoard(img, makeGrayImage(img)); ok {
+		return corners, nil
+	}
+	if corners, ok := findBoardGrid(img, false); ok {
+		return corners, nil
+	}
+	return defaultCorners(bounds.Dx(), bounds.Dy()), nil
+}
+
+// findBoardGrid finds the board corners with a Hough grid fit; ok is false
+// when no plausible grid was found. permissive skips the strict Hough vote
+// threshold, for images whose edges are known to be soft (e.g. upsampled).
 // 1. Convert to grayscale
 // 2. Detect edges with Sobel
 // 3. Find lines with Hough transform
@@ -18,7 +35,7 @@ var debugFind = os.Getenv("DEBUG_FIND") != ""
 // 5. Find border pair by fitting a regular 8-interval grid
 // 6. Refine border lines using Theil-Sen estimator on edge pixels
 // 7. Compute corners as line intersections
-func findBoard(img image.Image) ([]image.Point, error) {
+func findBoardGrid(img image.Image, permissive bool) ([]image.Point, bool) {
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 
@@ -29,12 +46,15 @@ func findBoard(img image.Image) ([]image.Point, error) {
 	// lines from dim captures (board20: top accumulator vote was 63). Try
 	// strict first, fall back to permissive — the downstream merge/filter and
 	// 8-interval grid fit still pick the right pair from the noisier output.
-	lines := houghLineDetection(sobel, width, height, 90, 100)
+	var lines []Line
+	if !permissive {
+		lines = houghLineDetection(sobel, width, height, 90, 100)
+	}
 	if len(lines) < 4 {
 		lines = houghLineDetection(sobel, width, height, 40, 30)
 	}
 	if len(lines) < 4 {
-		return defaultCorners(width, height), nil
+		return nil, false
 	}
 
 	midX := width / 2
@@ -53,7 +73,7 @@ func findBoard(img image.Image) ([]image.Point, error) {
 	}
 
 	if len(hLines) < 2 || len(vLines) < 2 {
-		return defaultCorners(width, height), nil
+		return nil, false
 	}
 
 	hLines = mergeByPosition(hLines, 15)
@@ -64,7 +84,7 @@ func findBoard(img image.Image) ([]image.Point, error) {
 	vLines = filterIsolatedLines(vLines, threshold)
 
 	if len(hLines) < 2 || len(vLines) < 2 {
-		return defaultCorners(width, height), nil
+		return nil, false
 	}
 
 	topLine, bottomLine := findBorderPair(hLines, midX, midY, height, true)
@@ -81,10 +101,10 @@ func findBoard(img image.Image) ([]image.Point, error) {
 	bl, ok4 := lineIntersection(bottomLine, leftLine)
 
 	if !ok1 || !ok2 || !ok3 || !ok4 {
-		return defaultCorners(width, height), nil
+		return nil, false
 	}
 
-	return []image.Point{tl, tr, br, bl}, nil
+	return []image.Point{tl, tr, br, bl}, true
 }
 
 // FindBoard is an exported version of findBoard for testing
