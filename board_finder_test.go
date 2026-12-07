@@ -300,6 +300,18 @@ func TestFindBoardCorners(t *testing.T) {
 			},
 			tolerance: 4,
 		},
+		{
+			// Same G2 head camera, robot farther back again: board ~150 px wide,
+			// squares ~16 px across and ~14 px deep, all four corners visible.
+			inputFile: "data/board29.jpg",
+			expectedCorners: []image.Point{
+				{259, 139}, // top-left
+				{387, 131}, // top-right
+				{411, 256}, // bottom-right
+				{256, 267}, // bottom-left
+			},
+			tolerance: 4,
+		},
 	}
 
 	for _, tc := range testCases {
