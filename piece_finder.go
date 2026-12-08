@@ -73,6 +73,11 @@ type classifyConfig struct {
 	// flip frame-to-frame. Tune lower (e.g. 110) if light pieces classify as
 	// black; raise if shadows on dark pieces classify as white.
 	BrightnessThreshold float64
+
+	// WhiteNearCamera means the camera looks at the board from white's side
+	// (a1 at the image's bottom-left), rather than the overhead rigs' default
+	// of black's side (a1 at the top-right).
+	WhiteNearCamera bool
 }
 
 func defaultClassifyConfig() classifyConfig {
@@ -103,6 +108,11 @@ type PieceFinderConfig struct {
 	ColorDivergenceGuard    float64 `json:"color-divergence-guard"`    // default 60.0
 	MinTopFootprintMM       float64 `json:"min-top-footprint-mm"`      // default 5.0 mm
 	BrightnessThreshold     float64 `json:"brightness-threshold"`      // default 128.0 (mean RGB)
+
+	// WhiteNearCamera turns the square naming around for a camera on white's
+	// side of the board (e.g. a robot's head camera facing white's pieces).
+	// Default false: a1 is at the image's top-right, as on the overhead rigs.
+	WhiteNearCamera bool `json:"white-near-camera,omitempty"`
 
 	// ColorModel is an optional vision service whose detections override the
 	// per-square color decided by the heuristic classifier. The ML service is
@@ -150,6 +160,7 @@ func (cfg *PieceFinderConfig) toClassifyConfig() classifyConfig {
 	if cfg.BrightnessThreshold > 0 {
 		cc.BrightnessThreshold = cfg.BrightnessThreshold
 	}
+	cc.WhiteNearCamera = cfg.WhiteNearCamera
 	return cc
 }
 
@@ -342,9 +353,25 @@ func mergeMLColors(squares []squareInfo, dets []objectdetection.Detection, cropO
 	}
 }
 
+// boardCorners finds the board's corners in the order computeSquareBounds
+// expects: corners[0]-corners[1] is rank 1 and corners[0]-corners[3] is the
+// h-file. findBoard returns them as top-left, top-right, bottom-right,
+// bottom-left in the image; for a camera on white's side that order is turned
+// half way around.
+func boardCorners(img image.Image, cc classifyConfig) ([]image.Point, error) {
+	corners, err := findBoard(img)
+	if err != nil {
+		return nil, err
+	}
+	if cc.WhiteNearCamera && len(corners) == 4 {
+		corners = []image.Point{corners[2], corners[3], corners[0], corners[1]}
+	}
+	return corners, nil
+}
+
 func findBoardAndPieces(ctx context.Context, srcImg image.Image, pc pointcloud.PointCloud, props camera.Properties, logger logging.Logger, cc classifyConfig) ([]squareInfo, error) {
 
-	corners, err := findBoard(srcImg)
+	corners, err := boardCorners(srcImg, cc)
 	if err != nil {
 		return nil, err
 	}
@@ -931,12 +958,11 @@ func (bc *PieceFinder) diagnose(ctx context.Context, filter string, samples int,
 		return nil, err
 	}
 
-	corners, err := findBoard(img)
+	cc := bc.conf.toClassifyConfig()
+	corners, err := boardCorners(img, cc)
 	if err != nil {
 		return nil, fmt.Errorf("findBoard: %w", err)
 	}
-
-	cc := bc.conf.toClassifyConfig()
 
 	type bucket struct {
 		name   string
