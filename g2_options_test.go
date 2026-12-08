@@ -41,9 +41,19 @@ func TestBoardSurfaceZ(t *testing.T) {
 		t.Fatalf("board z %.1f, want ~601 (median, outlier 650 ignored)", z)
 	}
 
-	data.Objects = data.Objects[:4] // only 2 empty squares
+	// Every square called occupied: fall back to the squares' lowest points.
+	data.Objects = nil
+	for i, z := range []float64{600, 601, 602, 603} {
+		data.Objects = append(data.Objects, squareObject(t, fmt.Sprintf("a%d-1", i+1), z))
+	}
+	z, ok = boardSurfaceZ(data)
+	if !ok || z < 600 || z > 603 {
+		t.Fatalf("fallback board z %.1f %v", z, ok)
+	}
+
+	data.Objects = data.Objects[:2]
 	if _, ok := boardSurfaceZ(data); ok {
-		t.Fatal("expected no board z from fewer than 4 empty squares")
+		t.Fatal("expected no board z from fewer than 4 squares")
 	}
 }
 

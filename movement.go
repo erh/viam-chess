@@ -266,16 +266,28 @@ func (s *viamChessChess) releasePiece(ctx context.Context) error {
 	return errExec(err)
 }
 
-// boardSurfaceZ is the median world z of the empty squares' centers: the board
-// surface, when the piece-finder's point clouds are in a frame whose z is up.
+// boardSurfaceZ is the board surface height in world z, when the
+// piece-finder's point clouds are in a frame whose z is up. It's the median
+// center z of the empty squares when at least 4 are seen. From a low, far
+// camera the finder can call every square occupied, so otherwise it's the
+// median of each square's lowest point (the board shows around every piece).
 func boardSurfaceZ(data viscapture.VisCapture) (float64, bool) {
-	var zs []float64
+	var empty, lows []float64
 	for _, o := range data.Objects {
-		if o == nil || o.Geometry == nil || !strings.HasSuffix(o.Geometry.Label(), "-0") {
+		if o == nil || o.Geometry == nil {
 			continue
 		}
 		md := o.MetaData()
-		zs = append(zs, md.Center().Z)
+		if strings.HasSuffix(o.Geometry.Label(), "-0") {
+			empty = append(empty, md.Center().Z)
+		}
+		if o.Size() > 0 {
+			lows = append(lows, md.MinZ)
+		}
+	}
+	zs := empty
+	if len(zs) < 4 {
+		zs = lows
 	}
 	if len(zs) < 4 {
 		return 0, false
