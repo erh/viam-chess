@@ -25,6 +25,7 @@ const (
 	obliquePlaneInlierMm = 6.0   // RANSAC inlier distance for the board plane
 	obliquePieceMinMm    = 8.0   // a point this far above the board is a piece
 	obliquePieceMaxMm    = 150.0 // and not more (arms, hands, noise)
+	obliqueTiltDeg       = 20.0  // boards tilted more than this to the camera use this classifier
 	obliqueCellMargin    = 0.12  // ignore points this close to a square's edge (fraction of a square)
 	obliqueMinPiecePts   = 2     // piece points a square needs to count as occupied
 	pieceVoteRadius      = 3     // pixels around each piece point to look at
@@ -58,6 +59,11 @@ type obliquePlane struct {
 }
 
 func (pl obliquePlane) height(p r3.Vector) float64 { return pl.n.Dot(p) - pl.d }
+
+// tiltDeg is the angle between the board's normal and the camera's view axis.
+func (pl obliquePlane) tiltDeg() float64 {
+	return math.Acos(math.Min(1, math.Abs(pl.n.Z))) * 180 / math.Pi
+}
 
 // fitBoardPlane finds the dominant plane among pts by RANSAC, then refines it
 // by least squares on the inliers.
@@ -160,6 +166,34 @@ func solve3(a [3][3]float64, b r3.Vector) (r3.Vector, bool) {
 			t[0][2]*(t[1][0]*t[2][1]-t[1][1]*t[2][0])) / det
 	}
 	return r3.Vector{X: x[0], Y: x[1], Z: x[2]}, true
+}
+
+// boardPlaneFor fits the board plane to the points that project inside the
+// board's corners.
+func boardPlaneFor(pc pointcloud.PointCloud, props camera.Properties, corners []image.Point) (obliquePlane, bool) {
+	h, ok := boardHomography(corners)
+	if !ok {
+		return obliquePlane{}, false
+	}
+	hinv, ok := h.inverse()
+	if !ok {
+		return obliquePlane{}, false
+	}
+	var pts []r3.Vector
+	pc.Iterate(0, 0, func(p r3.Vector, d pointcloud.Data) bool {
+		if p.Z <= 0 {
+			return true
+		}
+		x, y, err := props.PointToPixel(p)
+		if err != nil {
+			return true
+		}
+		if u, v := hinv.apply(x, y); u > 0.2 && u < 7.8 && v > 0.2 && v < 7.8 {
+			pts = append(pts, p)
+		}
+		return true
+	})
+	return fitBoardPlane(pts)
 }
 
 // classifyOblique returns, for each (col, row) cell of the board (the same

@@ -78,10 +78,6 @@ type classifyConfig struct {
 	// (a1 at the image's bottom-left), rather than the overhead rigs' default
 	// of black's side (a1 at the top-right).
 	WhiteNearCamera bool
-
-	// Oblique classifies by height above a fitted board plane instead of
-	// per-square image rectangles; for side-on cameras (a robot's head).
-	Oblique bool
 }
 
 func defaultClassifyConfig() classifyConfig {
@@ -117,12 +113,6 @@ type PieceFinderConfig struct {
 	// side of the board (e.g. a robot's head camera facing white's pieces).
 	// Default false: a1 is at the image's top-right, as on the overhead rigs.
 	WhiteNearCamera bool `json:"white-near-camera,omitempty"`
-
-	// Oblique is for a camera that sees the board from the side rather than
-	// from overhead: occupancy comes from each point's height above the board
-	// plane and the square it sits over, and color from the image around the
-	// piece's points.
-	Oblique bool `json:"oblique,omitempty"`
 
 	// ColorModel is an optional vision service whose detections override the
 	// per-square color decided by the heuristic classifier. The ML service is
@@ -171,7 +161,6 @@ func (cfg *PieceFinderConfig) toClassifyConfig() classifyConfig {
 		cc.BrightnessThreshold = cfg.BrightnessThreshold
 	}
 	cc.WhiteNearCamera = cfg.WhiteNearCamera
-	cc.Oblique = cfg.Oblique
 	return cc
 }
 
@@ -413,7 +402,13 @@ func findBoardAndPieces(ctx context.Context, srcImg image.Image, pc pointcloud.P
 	}
 	span.End()
 
-	if cc.Oblique {
+	// A camera that sees the board from the side (a robot's head) rather than
+	// from overhead gets the oblique classifier: there, square rectangles in
+	// the image don't line up with what's on a square and camera z isn't
+	// height. Overhead rigs see the board within a degree or two of
+	// face-on; the G2 head camera sees it at ~50 degrees.
+	if pl, ok := boardPlaneFor(pc, props, corners); ok && pl.tiltDeg() > obliqueTiltDeg {
+		logger.Debugf("board tilted %.1f deg to the camera, using the oblique classifier", pl.tiltDeg())
 		_, span = trace.StartSpan(ctx, "PieceFinder::findBoardAndPieces::Oblique")
 		cls, cells, err := classifyOblique(pc, srcImg, props, corners, cc)
 		span.End()
