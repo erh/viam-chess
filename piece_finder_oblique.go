@@ -279,7 +279,6 @@ func classifyOblique(pc pointcloud.PointCloud, img image.Image, props camera.Pro
 	return out, cells, nil
 }
 
-
 // inverse of a homography (as a 3x3 matrix), normalized so h33 = 1.
 func (h homography) inverse() (homography, bool) {
 	a, b, c := h[0], h[1], h[2]
