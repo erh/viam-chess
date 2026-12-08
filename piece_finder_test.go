@@ -2,6 +2,7 @@ package viamchess
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -221,8 +222,20 @@ func verifyPiecesLayout(t *testing.T, boardName string) {
 	props, err := ReadCameraProperties("data/" + boardName + "_props.json")
 	test.That(t, err, test.ShouldBeNil)
 
-	actual, err := DetectBoardPieces(context.Background(), input, pc, props, logger)
+	// Optional data/<board>_config.json holds piece-finder attributes the rig
+	// that took the picture runs with (e.g. white-near-camera, oblique).
+	cc := defaultClassifyConfig()
+	if b, err := os.ReadFile("data/" + boardName + "_config.json"); err == nil {
+		var pfc PieceFinderConfig
+		test.That(t, json.Unmarshal(b, &pfc), test.ShouldBeNil)
+		cc = pfc.toClassifyConfig()
+	}
+	squares, err := findBoardAndPieces(context.Background(), input, pc, props, logger, cc)
 	test.That(t, err, test.ShouldBeNil)
+	actual := make(BoardPieces, len(squares))
+	for _, sq := range squares {
+		actual[sq.name] = PieceColor(sq.color)
+	}
 
 	for rank := 1; rank <= 8; rank++ {
 		for file := 'a'; file <= 'h'; file++ {

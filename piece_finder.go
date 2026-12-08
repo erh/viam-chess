@@ -78,6 +78,10 @@ type classifyConfig struct {
 	// (a1 at the image's bottom-left), rather than the overhead rigs' default
 	// of black's side (a1 at the top-right).
 	WhiteNearCamera bool
+
+	// Oblique classifies by height above a fitted board plane instead of
+	// per-square image rectangles; for side-on cameras (a robot's head).
+	Oblique bool
 }
 
 func defaultClassifyConfig() classifyConfig {
@@ -113,6 +117,12 @@ type PieceFinderConfig struct {
 	// side of the board (e.g. a robot's head camera facing white's pieces).
 	// Default false: a1 is at the image's top-right, as on the overhead rigs.
 	WhiteNearCamera bool `json:"white-near-camera,omitempty"`
+
+	// Oblique is for a camera that sees the board from the side rather than
+	// from overhead: occupancy comes from each point's height above the board
+	// plane and the square it sits over, and color from the image around the
+	// piece's points.
+	Oblique bool `json:"oblique,omitempty"`
 
 	// ColorModel is an optional vision service whose detections override the
 	// per-square color decided by the heuristic classifier. The ML service is
@@ -161,6 +171,7 @@ func (cfg *PieceFinderConfig) toClassifyConfig() classifyConfig {
 		cc.BrightnessThreshold = cfg.BrightnessThreshold
 	}
 	cc.WhiteNearCamera = cfg.WhiteNearCamera
+	cc.Oblique = cfg.Oblique
 	return cc
 }
 
@@ -401,6 +412,21 @@ func findBoardAndPieces(ctx context.Context, srcImg image.Image, pc pointcloud.P
 		}
 	}
 	span.End()
+
+	if cc.Oblique {
+		_, span = trace.StartSpan(ctx, "PieceFinder::findBoardAndPieces::Oblique")
+		cls, cells, err := classifyOblique(pc, srcImg, props, corners, cc)
+		span.End()
+		if err != nil {
+			return nil, err
+		}
+		for i := range squares {
+			col, row := int('h'-squares[i].file), squares[i].rank-1
+			squares[i].color = cls[col][row].color
+			squares[i].pc = cells[col][row]
+		}
+		return squares, nil
+	}
 
 	// Phase 2: single pass through point cloud — call PointToPixel once per point
 	// instead of 64 times (once per square), reducing from O(64N) to O(N)
