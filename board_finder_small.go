@@ -37,9 +37,12 @@ const (
 	xCornerMinResponse    = 60.0
 	xCornerRelResponse    = 0.45
 	xCornerMinLattice     = 12
-	latticeSnap           = 0.2 // max distance from prediction, in squares
-	rectifiedSquarePx     = 64
-	rectifiedHalfSquares  = 6
+	// xCornerFullLattice is how many of the 49 inner corners must be found to
+	// take the outer corners straight from a 7x7 lattice.
+	xCornerFullLattice   = 30
+	latticeSnap          = 0.2 // max distance from prediction, in squares
+	rectifiedSquarePx    = 64
+	rectifiedHalfSquares = 6
 )
 
 type xCorner struct {
@@ -104,6 +107,25 @@ func findSmallBoard(img image.Image, gray [][]int) ([]image.Point, bool) {
 		h, lattice, pts = h2, keepIdx, keepPts
 	}
 
+	// A stray X-corner past the board edge can stretch the lattice to 8 lines
+	// in one direction (a chessboard has 7 inner lines). Drop the thinner end
+	// row or column until the span is 7, and refit.
+	for {
+		lattice, pts = trimLatticeSpan(lattice, pts)
+		if len(lattice) < xCornerMinLattice {
+			return nil, false
+		}
+		h2, ok := fitHomography(lattice, pts)
+		if !ok {
+			return nil, false
+		}
+		h = h2
+		a0, a1, b0, b1 := latticeSpan(lattice)
+		if a1-a0 <= 6 && b1-b0 <= 6 {
+			break
+		}
+	}
+
 	// Typical square size in pixels, measured at the lattice centre.
 	var minA, maxA, minB, maxB = math.MaxInt, math.MinInt, math.MaxInt, math.MinInt
 	for _, l := range lattice {
@@ -128,6 +150,20 @@ func findSmallBoard(img image.Image, gray [][]int) ([]image.Point, bool) {
 
 	if square >= smallBoardMaxSquarePx {
 		return nil, false
+	}
+
+	// All 7x7 inner corners found: the outer corners are one square past the
+	// outermost lattice lines, no grid fit needed.
+	if maxA-minA == 6 && maxB-minB == 6 && len(lattice) >= xCornerFullLattice {
+		out := make([]image.Point, 4)
+		for i, l := range [][2]int{{minA - 1, minB - 1}, {maxA + 1, minB - 1}, {maxA + 1, maxB + 1}, {minA - 1, maxB + 1}} {
+			x, y := h.apply(float64(l[0]), float64(l[1]))
+			out[i] = image.Point{X: int(math.Round(x)) + bounds.Min.X, Y: int(math.Round(y)) + bounds.Min.Y}
+		}
+		if debugFind {
+			fmt.Fprintf(os.Stderr, "[small] full 7x7 lattice, corners %v\n", out)
+		}
+		return out, true
 	}
 
 	// Rectify: lattice coordinate (a, b) lands at pixel
@@ -539,4 +575,54 @@ func sampleBilinear(img image.Image, x, y float64) color.RGBA {
 		out[i] = uint8(math.Round(v))
 	}
 	return color.RGBA{out[0], out[1], out[2], 255}
+}
+
+func latticeSpan(lattice []latticeIdx) (minA, maxA, minB, maxB int) {
+	minA, maxA, minB, maxB = math.MaxInt, math.MinInt, math.MaxInt, math.MinInt
+	for _, l := range lattice {
+		minA, maxA = min(minA, l.a), max(maxA, l.a)
+		minB, maxB = min(minB, l.b), max(maxB, l.b)
+	}
+	return
+}
+
+// trimLatticeSpan drops the end row or column with fewer points while a span
+// is wider than the 7 inner lines of a chessboard.
+func trimLatticeSpan(lattice []latticeIdx, pts [][2]float64) ([]latticeIdx, [][2]float64) {
+	minA, maxA, minB, maxB := latticeSpan(lattice)
+	count := func(f func(latticeIdx) bool) int {
+		n := 0
+		for _, l := range lattice {
+			if f(l) {
+				n++
+			}
+		}
+		return n
+	}
+	var drop func(latticeIdx) bool
+	switch {
+	case maxA-minA > 6:
+		if count(func(l latticeIdx) bool { return l.a == minA }) < count(func(l latticeIdx) bool { return l.a == maxA }) {
+			drop = func(l latticeIdx) bool { return l.a == minA }
+		} else {
+			drop = func(l latticeIdx) bool { return l.a == maxA }
+		}
+	case maxB-minB > 6:
+		if count(func(l latticeIdx) bool { return l.b == minB }) < count(func(l latticeIdx) bool { return l.b == maxB }) {
+			drop = func(l latticeIdx) bool { return l.b == minB }
+		} else {
+			drop = func(l latticeIdx) bool { return l.b == maxB }
+		}
+	default:
+		return lattice, pts
+	}
+	var outL []latticeIdx
+	var outP [][2]float64
+	for i, l := range lattice {
+		if !drop(l) {
+			outL = append(outL, l)
+			outP = append(outP, pts[i])
+		}
+	}
+	return outL, outP
 }

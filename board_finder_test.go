@@ -312,6 +312,19 @@ func TestFindBoardCorners(t *testing.T) {
 			},
 			tolerance: 4,
 		},
+		{
+			// G2 at the table Dec 8, default head pose: board ~160 px wide,
+			// rotated ~15 degrees with perspective; a stray X-corner past the
+			// board edge used to stretch the lattice to 8 lines.
+			inputFile: "data/board30.jpg",
+			expectedCorners: []image.Point{
+				{293, 228}, // top-left
+				{408, 249}, // top-right
+				{402, 372}, // bottom-right
+				{245, 332}, // bottom-left
+			},
+			tolerance: 4,
+		},
 	}
 
 	for _, tc := range testCases {
