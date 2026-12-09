@@ -32,7 +32,7 @@ import (
 
 var ChessModel = family.WithModel("chess")
 
-const safeZ = 200.0
+const defaultSafeZ = 200.0
 
 func init() {
 	resource.RegisterService(generic.API, ChessModel,
@@ -65,6 +65,11 @@ type viamChessChess struct {
 	rfs    framesystem.Service
 
 	startPose *referenceframe.PoseInFrame
+
+	// boardZ is the board surface's world z, for board-relative-z. Set from
+	// each capture a move uses; boardZKnown is false until the first one.
+	boardZ      float64
+	boardZKnown bool
 
 	engine *uci.Engine
 
@@ -188,7 +193,7 @@ func NewChess(ctx context.Context, deps resource.Dependencies, name resource.Nam
 		return nil, err
 	}
 
-	s.motion, err = motion.FromProvider(deps, "builtin")
+	s.motion, err = motion.FromProvider(deps, conf.motionName())
 	if err != nil {
 		return nil, err
 	}
@@ -198,23 +203,29 @@ func NewChess(ctx context.Context, deps resource.Dependencies, name resource.Nam
 		logger.Errorf("can't find framesystem: %v", err)
 	}
 
-	err = s.goToStart(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("cannot goToStart in constructor: %w", err)
+	if !conf.NoStartOnBoot {
+		err = s.goToStart(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("cannot goToStart in constructor: %w", err)
+		}
 	}
 
 	s.fenFile = filepath.Join(os.Getenv("VIAM_MODULE_DATA"), "state.json")
 	s.logger.Infof("fenFile: %v", s.fenFile)
-	s.engine, err = uci.New(conf.engine())
-	if err != nil {
-		return nil, err
+	if !conf.engineDisabled() {
+		s.engine, err = uci.New(conf.engine())
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	go s.runBoardLoop(cancelCtx)
 
-	err = s.engine.Run(uci.CmdUCI, uci.CmdIsReady, uci.CmdUCINewGame) // TODO: not sure this is correct
-	if err != nil {
-		return nil, err
+	if s.engine != nil {
+		err = s.engine.Run(uci.CmdUCI, uci.CmdIsReady, uci.CmdUCINewGame) // TODO: not sure this is correct
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if _, err := s.applyElo(conf.initialElo()); err != nil {

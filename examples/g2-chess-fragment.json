@@ -1,0 +1,203 @@
+{
+  "components": [
+    {
+      "api": "rdk:component:switch",
+      "attributes": {
+        "arms": [
+          {
+            "joints": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5
+            ],
+            "name": "arm-right"
+          }
+        ],
+        "camera": "camera-right-hand",
+        "clearance_mm": 100,
+        "distance_mm": 400,
+        "keep_clear": [
+          "gripper-left",
+          "gripper-right",
+          "camera-left-hand",
+          "camera-right-hand"
+        ],
+        "label": "chess-board",
+        "max_iterations": 1,
+        "target_camera": "camera-forehead",
+        "view_direction": [
+          0,
+          0,
+          -1
+        ],
+        "vision_service": "chess-board-finder"
+      },
+      "model": "erh:vmodutils:camera-aim",
+      "name": "aim-hand-at-board",
+      "ui_folder": {
+        "name": "chess"
+      }
+    },
+    {
+      "api": "rdk:component:switch",
+      "attributes": {
+        "arms": [
+          {
+            "joints": [
+              2
+            ],
+            "name": "body",
+            "weight": 0.01
+          },
+          {
+            "joints": [
+              0,
+              2
+            ],
+            "name": "head"
+          }
+        ],
+        "camera": "camera-forehead",
+        "clearance_mm": 100,
+        "image_point": [
+          0.5,
+          0.5
+        ],
+        "keep_clear": [
+          "gripper-left",
+          "gripper-right",
+          "camera-left-hand",
+          "camera-right-hand"
+        ],
+        "label": "chess-board",
+        "vision_service": "chess-board-finder"
+      },
+      "model": "erh:vmodutils:camera-aim",
+      "name": "aim-at-chess-board",
+      "ui_folder": {
+        "name": "chess"
+      }
+    },
+    {
+      "api": "rdk:component:switch",
+      "attributes": {
+        "base": "base",
+        "body_profile": true,
+        "camera": "camera-forehead",
+        "forward_axis": "+x",
+        "label": "chess-board",
+        "safety_lidars": [
+          "lidar-front",
+          "lidar-back"
+        ],
+        "self_margin_mm": 150,
+        "speed_mm_per_sec": 100,
+        "stop_distance_mm": 150,
+        "target_max_height_mm": 700,
+        "vision_service": "chess-board-finder"
+      },
+      "model": "erh:vmodutils:base-approach",
+      "name": "move-to-chess-board",
+      "ui_folder": {
+        "name": "chess"
+      }
+    }
+  ],
+  "modules": [
+    {
+      "module_id": "erh:viam-chess",
+      "name": "erh_viam-chess",
+      "type": "registry",
+      "version": "latest"
+    },
+    {
+      "module_id": "viam:tflite_cpu",
+      "name": "viam_tflite_cpu",
+      "type": "registry",
+      "version": "latest"
+    }
+  ],
+  "packages": [
+    {
+      "name": "chess-board-detector",
+      "package": "c2ba7a2c-e229-484c-b99a-5873631f4ea8/chess-board-detector",
+      "type": "ml_model",
+      "version": "2026-12-06T18-14-32"
+    }
+  ],
+  "services": [
+    {
+      "api": "rdk:service:vision",
+      "attributes": {
+        "input": "camera-forehead"
+      },
+      "model": "erh:viam-chess:piece-finder",
+      "name": "piece-finder",
+      "ui_folder": {
+        "name": "chess"
+      }
+    },
+    {
+      "api": "rdk:service:mlmodel",
+      "attributes": {
+        "label_path": "${packages.ml_model.chess-board-detector}/labels.txt",
+        "model_path": "${packages.ml_model.chess-board-detector}/chess-board-detector.tflite",
+        "num_threads": 2
+      },
+      "model": "viam:mlmodel-tflite:tflite_cpu",
+      "name": "chess-board-model",
+      "ui_folder": {
+        "name": "chess"
+      }
+    },
+    {
+      "api": "rdk:service:vision",
+      "attributes": {
+        "camera_name": "camera-forehead",
+        "default_minimum_confidence": 0.3,
+        "mlmodel_name": "chess-board-model"
+      },
+      "model": "rdk:builtin:mlmodel",
+      "name": "chess-board-finder",
+      "ui_folder": {
+        "name": "chess"
+      }
+    },
+    {
+      "api": "rdk:service:motion",
+      "model": "erh:vmodutils:motion-with-obstacles",
+      "name": "motion-safe",
+      "attributes": {
+        "cameras": [
+          "camera-forehead"
+        ]
+      },
+      "ui_folder": {
+        "name": "chess"
+      }
+    },
+    {
+      "api": "rdk:service:generic",
+      "model": "erh:viam-chess:chess",
+      "name": "chess",
+      "attributes": {
+        "piece-finder": "piece-finder",
+        "arm": "arm-right",
+        "gripper": "gripper-right",
+        "pose-start": "position-upright-default",
+        "motion": "motion-safe",
+        "board-relative-z": true,
+        "gripper-api": "standard",
+        "no-orientation-tweaks": true,
+        "no-start-on-boot": true,
+        "engine": "none"
+      },
+      "ui_folder": {
+        "name": "chess"
+      }
+    }
+  ]
+}

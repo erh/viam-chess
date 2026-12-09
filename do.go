@@ -226,7 +226,12 @@ func (s *viamChessChess) DoCommand(ctx context.Context, cmdMap map[string]interf
 		if err != nil {
 			return nil, err
 		}
-		center.Z = max(15, center.Z) + 100
+		s.updateBoardZ(all)
+		off, err := s.zOffset()
+		if err != nil {
+			return nil, err
+		}
+		center.Z = max(15, center.Z-off) + 100
 
 		err = s.setupGripper(ctx)
 		if err != nil {

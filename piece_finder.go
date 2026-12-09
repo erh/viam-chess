@@ -29,6 +29,7 @@ import (
 	"go.viam.com/rdk/spatialmath"
 	viz "go.viam.com/rdk/vision"
 	"go.viam.com/rdk/vision/classification"
+	"go.viam.com/rdk/vision/detection3d"
 	"go.viam.com/rdk/vision/objectdetection"
 	"go.viam.com/rdk/vision/viscapture"
 	"go.viam.com/utils/trace"
@@ -73,6 +74,11 @@ type classifyConfig struct {
 	// flip frame-to-frame. Tune lower (e.g. 110) if light pieces classify as
 	// black; raise if shadows on dark pieces classify as white.
 	BrightnessThreshold float64
+
+	// WhiteNearCamera means the camera looks at the board from white's side
+	// (a1 at the image's bottom-left), rather than the overhead rigs' default
+	// of black's side (a1 at the top-right).
+	WhiteNearCamera bool
 }
 
 func defaultClassifyConfig() classifyConfig {
@@ -103,6 +109,11 @@ type PieceFinderConfig struct {
 	ColorDivergenceGuard    float64 `json:"color-divergence-guard"`    // default 60.0
 	MinTopFootprintMM       float64 `json:"min-top-footprint-mm"`      // default 5.0 mm
 	BrightnessThreshold     float64 `json:"brightness-threshold"`      // default 128.0 (mean RGB)
+
+	// WhiteNearCamera turns the square naming around for a camera on white's
+	// side of the board (e.g. a robot's head camera facing white's pieces).
+	// Default false: a1 is at the image's top-right, as on the overhead rigs.
+	WhiteNearCamera bool `json:"white-near-camera,omitempty"`
 
 	// ColorModel is an optional vision service whose detections override the
 	// per-square color decided by the heuristic classifier. The ML service is
@@ -150,6 +161,7 @@ func (cfg *PieceFinderConfig) toClassifyConfig() classifyConfig {
 	if cfg.BrightnessThreshold > 0 {
 		cc.BrightnessThreshold = cfg.BrightnessThreshold
 	}
+	cc.WhiteNearCamera = cfg.WhiteNearCamera
 	return cc
 }
 
@@ -342,9 +354,25 @@ func mergeMLColors(squares []squareInfo, dets []objectdetection.Detection, cropO
 	}
 }
 
+// boardCorners finds the board's corners in the order computeSquareBounds
+// expects: corners[0]-corners[1] is rank 1 and corners[0]-corners[3] is the
+// h-file. findBoard returns them as top-left, top-right, bottom-right,
+// bottom-left in the image; for a camera on white's side that order is turned
+// half way around.
+func boardCorners(img image.Image, cc classifyConfig) ([]image.Point, error) {
+	corners, err := findBoard(img)
+	if err != nil {
+		return nil, err
+	}
+	if cc.WhiteNearCamera && len(corners) == 4 {
+		corners = []image.Point{corners[2], corners[3], corners[0], corners[1]}
+	}
+	return corners, nil
+}
+
 func findBoardAndPieces(ctx context.Context, srcImg image.Image, pc pointcloud.PointCloud, props camera.Properties, logger logging.Logger, cc classifyConfig) ([]squareInfo, error) {
 
-	corners, err := findBoard(srcImg)
+	corners, err := boardCorners(srcImg, cc)
 	if err != nil {
 		return nil, err
 	}
@@ -374,6 +402,27 @@ func findBoardAndPieces(ctx context.Context, srcImg image.Image, pc pointcloud.P
 		}
 	}
 	span.End()
+
+	// A camera that sees the board from the side (a robot's head) rather than
+	// from overhead gets the oblique classifier: there, square rectangles in
+	// the image don't line up with what's on a square and camera z isn't
+	// height. Overhead rigs see the board within a degree or two of
+	// face-on; the G2 head camera sees it at ~50 degrees.
+	if pl, ok := boardPlaneFor(pc, props, corners); ok && pl.tiltDeg() > obliqueTiltDeg {
+		logger.Debugf("board tilted %.1f deg to the camera, using the oblique classifier", pl.tiltDeg())
+		_, span = trace.StartSpan(ctx, "PieceFinder::findBoardAndPieces::Oblique")
+		cls, cells, err := classifyOblique(pc, srcImg, props, corners, cc)
+		span.End()
+		if err != nil {
+			return nil, err
+		}
+		for i := range squares {
+			col, row := int('h'-squares[i].file), squares[i].rank-1
+			squares[i].color = cls[col][row].color
+			squares[i].pc = cells[col][row]
+		}
+		return squares, nil
+	}
 
 	// Phase 2: single pass through point cloud — call PointToPixel once per point
 	// instead of 64 times (once per square), reducing from O(64N) to O(N)
@@ -931,12 +980,11 @@ func (bc *PieceFinder) diagnose(ctx context.Context, filter string, samples int,
 		return nil, err
 	}
 
-	corners, err := findBoard(img)
+	cc := bc.conf.toClassifyConfig()
+	corners, err := boardCorners(img, cc)
 	if err != nil {
 		return nil, fmt.Errorf("findBoard: %w", err)
 	}
-
-	cc := bc.conf.toClassifyConfig()
 
 	type bucket struct {
 		name   string
@@ -1053,7 +1101,7 @@ func (bc *PieceFinder) DetectionsFromCamera(ctx context.Context, cameraName stri
 	return nil, fmt.Errorf("DetectionsFromCamera not implemented")
 }
 
-func (bc *PieceFinder) Detections(ctx context.Context, img image.Image, extra map[string]interface{}) ([]objectdetection.Detection, error) {
+func (bc *PieceFinder) Detections(ctx context.Context, img *camera.NamedImage, extra map[string]interface{}) ([]objectdetection.Detection, error) {
 	return nil, fmt.Errorf("Detections not implemented")
 }
 
@@ -1061,8 +1109,16 @@ func (bc *PieceFinder) ClassificationsFromCamera(ctx context.Context, cameraName
 	return nil, fmt.Errorf("ClassificationsFromCamera not implemented")
 }
 
-func (bc *PieceFinder) Classifications(ctx context.Context, img image.Image, n int, extra map[string]interface{}) (classification.Classifications, error) {
+func (bc *PieceFinder) Classifications(ctx context.Context, img *camera.NamedImage, n int, extra map[string]interface{}) (classification.Classifications, error) {
 	return nil, fmt.Errorf("Classifications not implemented")
+}
+
+func (bc *PieceFinder) Status(ctx context.Context) (map[string]interface{}, error) {
+	return map[string]interface{}{}, nil
+}
+
+func (bc *PieceFinder) GetDetections3D(ctx context.Context, cameraName string, extra map[string]interface{}) ([]*detection3d.Detection, error) {
+	return nil, fmt.Errorf("GetDetections3D not implemented")
 }
 
 func (bc *PieceFinder) GetObjectPointClouds(ctx context.Context, cameraName string, extra map[string]interface{}) ([]*viz.Object, error) {
@@ -1124,27 +1180,27 @@ func (bc *PieceFinder) CaptureAllFromCamera(ctx context.Context, cameraName stri
 	}
 
 	_, span2 := trace.StartSpan(ctx, "PieceFinder::CaptureAllFromCamera::Image")
-	var err error
-	ret.Image, err = ni[0].Image(ctx)
+	img, err := ni[0].Image(ctx)
 	span2.End()
 	if err != nil {
 		return ret, err
 	}
+	ret.Image = &ni[0]
 
 	_, span2 = trace.StartSpan(ctx, "PieceFinder::CaptureAllFromCamera::findBoardAndPieces")
-	squares, err := findBoardAndPieces(ctx, ret.Image, pc, bc.props, bc.logger, bc.conf.toClassifyConfig())
+	squares, err := findBoardAndPieces(ctx, img, pc, bc.props, bc.logger, bc.conf.toClassifyConfig())
 	span2.End()
 	if err != nil {
 		if extra != nil && extra["debug"] == true {
-			if err2 := rimage.SaveImage(ret.Image, "chess-debug.jpg"); err2 != nil {
+			if err2 := rimage.SaveImage(img, "chess-debug.jpg"); err2 != nil {
 				bc.logger.Errorf("failed to save debug image: %v", err2)
 			}
-			if corners, err2 := findBoard(ret.Image); err2 != nil {
+			if corners, err2 := findBoard(img); err2 != nil {
 				bc.logger.Errorf("failed to find corners for debug: %v", err2)
 			} else {
-				bounds := ret.Image.Bounds()
+				bounds := img.Bounds()
 				dst := image.NewRGBA(bounds)
-				draw.Draw(dst, bounds, ret.Image, image.Point{}, draw.Src)
+				draw.Draw(dst, bounds, img, image.Point{}, draw.Src)
 				red := color.RGBA{255, 0, 0, 255}
 				for _, corner := range corners {
 					drawRect(dst, image.Rect(corner.X-5, corner.Y-5, corner.X+5, corner.Y+5), red)
