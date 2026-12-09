@@ -12,6 +12,7 @@ import (
 
 	"github.com/corentings/chess/v2"
 
+	"go.viam.com/rdk/grpc"
 	"go.viam.com/rdk/motionplan"
 	"go.viam.com/rdk/referenceframe"
 	"go.viam.com/rdk/services/motion"
@@ -301,16 +302,31 @@ func (s *viamChessChess) setupGripper(ctx context.Context) error {
 	defer span.End()
 
 	if s.conf.standardGripper() {
-		return errExec(s.gripper.Open(ctx, nil))
+		return errExec(s.openPartway(ctx))
 	}
 	_, err := s.arm.DoCommand(ctx, map[string]interface{}{"move_gripper": s.conf.gripperOpenPos()})
 	return errExec(err)
 }
 
+// xarmGripperFullOpen is the xArm gripper's fully open position, the scale gripper-open-pos is in.
+const xarmGripperFullOpen = 850.0
+
+// openPartway opens a standard gripper only as far as gripper-open-pos does on the xArm (about half by
+// default), so the fingers clear the neighbouring pieces on the way down. Grippers without percent-open
+// support just Open.
+func (s *viamChessChess) openPartway(ctx context.Context) error {
+	pct := math.Min(1, math.Max(0, s.conf.gripperOpenPos()/xarmGripperFullOpen))
+	err := s.gripper.SetPercentOpen(ctx, pct, nil)
+	if err != nil && grpc.IsUnimplementedError(err) {
+		return s.gripper.Open(ctx, nil)
+	}
+	return err
+}
+
 // releasePiece opens the gripper over the destination.
 func (s *viamChessChess) releasePiece(ctx context.Context) error {
 	if s.conf.standardGripper() {
-		return errExec(s.gripper.Open(ctx, nil))
+		return errExec(s.openPartway(ctx))
 	}
 	_, err := s.gripper.DoCommand(ctx, map[string]interface{}{"set": s.conf.gripperOpenPos()})
 	return errExec(err)
