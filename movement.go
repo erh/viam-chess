@@ -227,6 +227,13 @@ func (s *viamChessChess) goToStart(ctx context.Context) error {
 	ctx, span := trace.StartSpan(ctx, "goToStart")
 	defer span.End()
 
+	// pose-start moves the joints straight there, without the planner, so
+	// from low over the board that sweep can hit the board or table. Lift
+	// straight up through the planner first.
+	if err := s.liftBeforeStart(ctx); err != nil {
+		return err
+	}
+
 	err := s.poseStart.SetPosition(ctx, 2, nil)
 	if err != nil {
 		return errExec(err)
@@ -245,6 +252,49 @@ func (s *viamChessChess) goToStart(ctx context.Context) error {
 
 	return nil
 }
+
+// liftBeforeStart moves the gripper straight up to safe-z above the board,
+// through the motion planner, when it's below that and not already at the
+// start pose.
+func (s *viamChessChess) liftBeforeStart(ctx context.Context) error {
+	cur, err := s.rfs.GetPose(ctx, s.conf.Gripper, "world", nil, nil)
+	if err != nil {
+		return errExec(err)
+	}
+	p := cur.Pose().Point()
+	if s.startPose != nil && p.Sub(s.startPose.Pose().Point()).Norm() < liftSkipNearStartMm {
+		return nil
+	}
+	if s.conf.BoardRelativeZ && !s.boardZKnown {
+		s.logger.Warnf("board height unknown, can't lift before going to start")
+		return nil
+	}
+	off, err := s.zOffset()
+	if err != nil {
+		return err
+	}
+	safe := off + s.conf.safeZ()
+	if p.Z >= safe-liftToleranceMm {
+		return nil
+	}
+	up := spatialmath.NewPose(r3.Vector{X: p.X, Y: p.Y, Z: safe}, cur.Pose().Orientation())
+	myConstraints := &motionplan.Constraints{}
+	myConstraints.AddOrientationConstraint(motionplan.OrientationConstraint{OrientationToleranceDegs: 45})
+	s.logger.Infof("lifting %s from z=%.0f to %.0f before going to start", s.conf.Gripper, p.Z, safe)
+	if _, err := s.motion.Move(ctx, motion.MoveReq{
+		ComponentName: s.conf.Gripper,
+		Destination:   referenceframe.NewPoseInFrame("world", up),
+		Constraints:   myConstraints,
+	}); err != nil {
+		return errExec(fmt.Errorf("can't lift before going to start: %w", err))
+	}
+	return nil
+}
+
+const (
+	liftSkipNearStartMm = 30.0
+	liftToleranceMm     = 20.0
+)
 
 func (s *viamChessChess) setupGripper(ctx context.Context) error {
 	ctx, span := trace.StartSpan(ctx, "setupGripper")
