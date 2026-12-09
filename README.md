@@ -100,6 +100,11 @@ There are three ways to drive the robot once it's configured:
 - **CLI.** [`cmd/cli`](cmd/cli/main.go) builds a `chesscli` binary (`make cli`)
   that wraps the same commands for quick terminal testing, e.g.
   `./chesscli -host <machine> -cmd go -n 1`. This is recommended for development.
+  Flags such as `-arm`, `-gripper`, `-cam` and `-motion` name the machine's
+  resources when they differ from the defaults (`./chesscli -h` lists them). A rig
+  that sets `board-relative-z`, `gripper-api` or `no-orientation-tweaks` in its
+  chess config needs the same flags here. The CLI goes to the start pose before
+  running any command that uses the chess service.
 
 A typical loop: you move a piece, then send `{"go": 1}` and the robot detects
 your move, replies, and moves its piece.
