@@ -1097,6 +1097,10 @@ func (bc *PieceFinder) Name() resource.Name {
 	return bc.name
 }
 
+func (bc *PieceFinder) Status(ctx context.Context) (map[string]interface{}, error) {
+	return map[string]interface{}{}, nil
+}
+
 func (bc *PieceFinder) DetectionsFromCamera(ctx context.Context, cameraName string, extra map[string]interface{}) ([]objectdetection.Detection, error) {
 	return nil, fmt.Errorf("DetectionsFromCamera not implemented")
 }
@@ -1111,10 +1115,6 @@ func (bc *PieceFinder) ClassificationsFromCamera(ctx context.Context, cameraName
 
 func (bc *PieceFinder) Classifications(ctx context.Context, img *camera.NamedImage, n int, extra map[string]interface{}) (classification.Classifications, error) {
 	return nil, fmt.Errorf("Classifications not implemented")
-}
-
-func (bc *PieceFinder) Status(ctx context.Context) (map[string]interface{}, error) {
-	return map[string]interface{}{}, nil
 }
 
 func (bc *PieceFinder) GetDetections3D(ctx context.Context, cameraName string, extra map[string]interface{}) ([]*detection3d.Detection, error) {
@@ -1180,12 +1180,12 @@ func (bc *PieceFinder) CaptureAllFromCamera(ctx context.Context, cameraName stri
 	}
 
 	_, span2 := trace.StartSpan(ctx, "PieceFinder::CaptureAllFromCamera::Image")
+	ret.Image = &ni[0]
 	img, err := ni[0].Image(ctx)
 	span2.End()
 	if err != nil {
 		return ret, err
 	}
-	ret.Image = &ni[0]
 
 	_, span2 = trace.StartSpan(ctx, "PieceFinder::CaptureAllFromCamera::findBoardAndPieces")
 	squares, err := findBoardAndPieces(ctx, img, pc, bc.props, bc.logger, bc.conf.toClassifyConfig())
