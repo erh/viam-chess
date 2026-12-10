@@ -4,11 +4,11 @@ go 1.26.10
 
 require (
 	github.com/corentings/chess/v2 v2.3.5
-	github.com/erh/vmodutils v0.4.8-rc1
+	github.com/erh/vmodutils v0.4.8-rc1.0.20261210023038-33c5cfb8290d
 	github.com/golang/geo v0.0.0-20230421003525-6adc56603217
 	github.com/mitchellh/mapstructure v1.5.0
 	go.uber.org/multierr v1.11.0
-	go.viam.com/rdk v1.19.0
+	go.viam.com/rdk v1.19.0-rc0.0.20261210010632-2d55d43300ae
 	go.viam.com/test v1.2.4
 	go.viam.com/utils v0.17.0
 	golang.org/x/image v0.41.0
@@ -233,5 +233,3 @@ require (
 	periph.io/x/conn/v3 v3.7.0 // indirect
 	periph.io/x/host/v3 v3.8.1 // indirect
 )
-
-replace go.viam.com/rdk => go.viam.com/rdk v1.19.0-rc0.0.20261210010632-2d55d43300ae
