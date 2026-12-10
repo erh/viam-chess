@@ -4,7 +4,7 @@ go 1.26.10
 
 require (
 	github.com/corentings/chess/v2 v2.3.5
-	github.com/erh/vmodutils v0.4.8-rc0.0.20261209180453-31c0add1352d
+	github.com/erh/vmodutils v0.4.8-rc1
 	github.com/golang/geo v0.0.0-20230421003525-6adc56603217
 	github.com/mitchellh/mapstructure v1.5.0
 	go.uber.org/multierr v1.11.0
