@@ -282,8 +282,8 @@ github.com/envoyproxy/go-control-plane/ratelimit v0.1.0/go.mod h1:Wk+tMFAFbCXaJP
 github.com/envoyproxy/protoc-gen-validate v0.1.0/go.mod h1:iSmxcyjqTsJpI2R4NaDN7+kN2VEUnK/pcBlmesArF7c=
 github.com/envoyproxy/protoc-gen-validate v1.3.3 h1:MVQghNeW+LZcmXe7SY1V36Z+WFMDjpqGAGacLe2T0ds=
 github.com/envoyproxy/protoc-gen-validate v1.3.3/go.mod h1:TsndJ/ngyIdQRhMcVVGDDHINPLWB7C82oDArY51KfB0=
-github.com/erh/vmodutils v0.4.8-rc1.0.20261210023038-33c5cfb8290d h1:KFwqAsZ88K+wzUGfqH9p4Ic8iaruznsr/cHkdQXZVDM=
-github.com/erh/vmodutils v0.4.8-rc1.0.20261210023038-33c5cfb8290d/go.mod h1:0gRLK+rJ9YrFNSRVei/eZ5+USoDf/l1UghytRJwq1MI=
+github.com/erh/vmodutils v0.4.8-rc2 h1:29AbU5PCediOTkbUPz7+c82PeKucY3l+QFQEsLtV5LM=
+github.com/erh/vmodutils v0.4.8-rc2/go.mod h1:0gRLK+rJ9YrFNSRVei/eZ5+USoDf/l1UghytRJwq1MI=
 github.com/erikstmartin/go-testdb v0.0.0-20160219214506-8d10e4a1bae5 h1:Yzb9+7DPaBjB8zlTR87/ElzFsnQfuHnVUVqpZZIcV5Y=
 github.com/erikstmartin/go-testdb v0.0.0-20160219214506-8d10e4a1bae5/go.mod h1:a2zkGnVExMxdzMo3M0Hi/3sEU+cWnZpSni0O6/Yb/P0=
 github.com/fatih/color v1.7.0/go.mod h1:Zm6kSWBoL9eyXnKyktHP6abPY2pDugNf5KwzbycvMj4=
