@@ -46,6 +46,19 @@ func realMain() error {
 	elo := flag.Int("elo", 0, "numeric ELO for difficulty command (alternative to -difficulty)")
 	on := flag.Bool("on", false, "auto on/off for `auto` command")
 	mode := flag.Int("mode", -1, "mode for the `mode` command: 0 start, 1 pause, 2 vs human, 3 vs self, 4 teaching")
+
+	// Names of the machine's resources.
+	armName := flag.String("arm", "arm", "arm name")
+	gripperName := flag.String("gripper", "gripper", "gripper name")
+	camName := flag.String("cam", "cam", "camera name")
+	pieceFinderName := flag.String("piece-finder", "piece-finder", "piece-finder vision service name")
+	poseStart := flag.String("pose-start", "hack-pose-look-straight-down", "name of the switch that moves to the start pose")
+	motionName := flag.String("motion", "", "motion service name (default builtin)")
+
+	// Options for rigs other than the xArm one; see the chess config.
+	boardRelativeZ := flag.Bool("board-relative-z", false, "measure heights from the board rather than world z = 0")
+	gripperAPI := flag.String("gripper-api", "", "xarm (default) or standard")
+	noOrientationTweaks := flag.Bool("no-orientation-tweaks", false, "turn off the xArm rig's extra gripper tilt")
 	flag.Parse()
 
 	if *debug {
@@ -72,19 +85,19 @@ func realMain() error {
 	}
 
 	if *cmd == "capture-board" {
-		return captureBoard(ctx, deps, logger)
+		return captureBoard(ctx, deps, *camName, logger)
 	}
 
 	if *cmd == "capture-board-pieces" {
-		return captureBoardWithPieces(ctx, deps, logger)
+		return captureBoardWithPieces(ctx, deps, *camName, logger)
 	}
 
 	if *cmd == "piece-finder" {
-		pf, err := viamchess.NewPieceFinder(ctx, deps, generic.Named("foo"), &viamchess.PieceFinderConfig{Input: "cam"}, logger)
+		pf, err := viamchess.NewPieceFinder(ctx, deps, generic.Named("foo"), &viamchess.PieceFinderConfig{Input: *camName}, logger)
 		if err != nil {
 			return err
 		}
-		all, err := pf.CaptureAllFromCamera(ctx, "cam", viscapture.CaptureOptions{},
+		all, err := pf.CaptureAllFromCamera(ctx, *camName, viscapture.CaptureOptions{},
 			map[string]interface{}{"debug": true, "save": true})
 		if err != nil {
 			return err
@@ -114,13 +127,17 @@ func realMain() error {
 	}
 
 	cfg := viamchess.ChessConfig{
-		PieceFinder: "piece-finder",
-		Arm:         "arm",
-		Gripper:     "gripper",
-		PoseStart:   "hack-pose-look-straight-down",
-		Camera:      "cam",
-		CaptureDir:  "captured-data",
-		VideoSaver:  "video-1",
+		PieceFinder:         *pieceFinderName,
+		Arm:                 *armName,
+		Gripper:             *gripperName,
+		PoseStart:           *poseStart,
+		Camera:              *camName,
+		Motion:              *motionName,
+		BoardRelativeZ:      *boardRelativeZ,
+		GripperAPI:          *gripperAPI,
+		NoOrientationTweaks: *noOrientationTweaks,
+		CaptureDir:          "captured-data",
+		VideoSaver:          "video-1",
 	}
 	_, _, err = cfg.Validate("")
 	if err != nil {
@@ -287,8 +304,8 @@ func realMain() error {
 // next available data/boardNN.jpg, runs the board-finder on it, and appends a test
 // case to board_finder_test.go using the detected corners. The new test serves both
 // as a regression check and as a baseline if the corners later need manual tweaking.
-func captureBoard(ctx context.Context, deps resource.Dependencies, logger logging.Logger) error {
-	cam, err := camera.FromProvider(deps, "cam")
+func captureBoard(ctx context.Context, deps resource.Dependencies, camName string, logger logging.Logger) error {
+	cam, err := camera.FromProvider(deps, camName)
 	if err != nil {
 		return fmt.Errorf("get camera: %w", err)
 	}
@@ -366,8 +383,8 @@ func nextBoardNumber(dataDir string) (int, error) {
 // captures as data/boardNN.jpg / .pcd, writes a layout to data/boardNN_pieces.txt,
 // and appends a corner test case. The piece layout is auto-picked up by the
 // TestBoardPiecesLayout test, so no piece-test-file edit is needed.
-func captureBoardWithPieces(ctx context.Context, deps resource.Dependencies, logger logging.Logger) error {
-	cam, err := camera.FromProvider(deps, "cam")
+func captureBoardWithPieces(ctx context.Context, deps resource.Dependencies, camName string, logger logging.Logger) error {
+	cam, err := camera.FromProvider(deps, camName)
 	if err != nil {
 		return fmt.Errorf("get camera: %w", err)
 	}

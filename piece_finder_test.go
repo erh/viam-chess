@@ -2,9 +2,11 @@ package viamchess
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"regexp"
 	"testing"
@@ -220,8 +222,20 @@ func verifyPiecesLayout(t *testing.T, boardName string) {
 	props, err := ReadCameraProperties("data/" + boardName + "_props.json")
 	test.That(t, err, test.ShouldBeNil)
 
-	actual, err := DetectBoardPieces(context.Background(), input, pc, props, logger)
+	// Optional data/<board>_config.json holds piece-finder attributes the rig
+	// that took the picture runs with (e.g. white-near-camera, oblique).
+	cc := defaultClassifyConfig()
+	if b, err := os.ReadFile("data/" + boardName + "_config.json"); err == nil {
+		var pfc PieceFinderConfig
+		test.That(t, json.Unmarshal(b, &pfc), test.ShouldBeNil)
+		cc = pfc.toClassifyConfig()
+	}
+	squares, err := findBoardAndPieces(context.Background(), input, pc, props, logger, cc)
 	test.That(t, err, test.ShouldBeNil)
+	actual := make(BoardPieces, len(squares))
+	for _, sq := range squares {
+		actual[sq.name] = PieceColor(sq.color)
+	}
 
 	for rank := 1; rank <= 8; rank++ {
 		for file := 'a'; file <= 'h'; file++ {
@@ -424,4 +438,40 @@ func TestMergeMLColorsNoOpWhenNoCropOrigin(t *testing.T) {
 	}
 	mergeMLColors(squares, dets, image.Point{}, logger)
 	test.That(t, squares[0].color, test.ShouldEqual, 2)
+}
+
+// TestBoardCornersWhiteNearCamera checks square naming for a camera on white's
+// side (the G2 head camera): a1 is next to the image's bottom-left board
+// corner and h8 next to its top-right one. Without the option the overhead
+// default puts a1 at the top-right instead.
+func TestBoardCornersWhiteNearCamera(t *testing.T) {
+	img, err := rimage.ReadImageFromFile("data/board30.jpg")
+	test.That(t, err, test.ShouldBeNil)
+
+	center := func(r image.Rectangle) image.Point {
+		return image.Point{(r.Min.X + r.Max.X) / 2, (r.Min.Y + r.Max.Y) / 2}
+	}
+	near := func(p, q image.Point, d float64) bool {
+		return math.Hypot(float64(p.X-q.X), float64(p.Y-q.Y)) < d
+	}
+	squareCenter := func(corners []image.Point, sq string) image.Point {
+		file, rank := rune(sq[0]), int(sq[1]-'0')
+		return center(computeSquareBounds(corners, int('h'-file), rank-1, 0))
+	}
+
+	// board30's corners: top-left, top-right, bottom-right, bottom-left.
+	tl, tr, bl := image.Point{293, 227}, image.Point{408, 247}, image.Point{246, 332}
+
+	cc := defaultClassifyConfig()
+	cc.WhiteNearCamera = true
+	corners, err := boardCorners(img, cc)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, near(squareCenter(corners, "a1"), bl, 20), test.ShouldBeTrue)
+	test.That(t, near(squareCenter(corners, "h8"), tr, 20), test.ShouldBeTrue)
+	test.That(t, near(squareCenter(corners, "a8"), tl, 20), test.ShouldBeTrue)
+
+	cc.WhiteNearCamera = false
+	corners, err = boardCorners(img, cc)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, near(squareCenter(corners, "a1"), tr, 20), test.ShouldBeTrue)
 }

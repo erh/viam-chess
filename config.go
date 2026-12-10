@@ -52,6 +52,56 @@ type ChessConfig struct {
 	// are logged and never block the move. Toggle at runtime with
 	// {"set_announce": true|false}.
 	OnMoveTarget string `json:"on_move_target,omitempty"`
+
+	// Options for rigs other than the original xArm table setup (e.g. a humanoid
+	// like the AgiBot G2). The defaults keep the xArm behavior.
+
+	// BoardRelativeZ measures safe-z, grab-z, grab-z-tall, graveyard-z and the
+	// hover height from the board surface (found from the empty squares in the
+	// piece-finder's world-frame point clouds) instead of world z = 0. Needed
+	// when world z = 0 is the floor rather than the table.
+	BoardRelativeZ bool `json:"board-relative-z,omitempty"`
+	// SafeZ is the travel height above the board, mm. Default 200.
+	SafeZ float64 `json:"safe-z,omitempty"`
+	// GripperAPI is "xarm" (default: the xArm arm DoCommands move_gripper /
+	// get_gripper and gripper DoCommand set) or "standard" (only the gripper
+	// API: Open to release, Grab to pick up).
+	GripperAPI string `json:"gripper-api,omitempty"`
+
+	// Motion is the motion service to plan with; default "builtin". Point it at e.g. an
+	// erh:vmodutils:motion-with-obstacles service to avoid what a camera sees.
+	Motion string `json:"motion,omitempty"`
+	// NoOrientationTweaks turns off the extra gripper tilt the xArm rig uses
+	// for far (x > 300) and right-side (y < -300) squares, which only makes
+	// sense in that rig's world frame.
+	NoOrientationTweaks bool `json:"no-orientation-tweaks,omitempty"`
+	// NoStartOnBoot skips moving to pose-start when the service is built.
+	// Every command that moves pieces still goes to pose-start first.
+	NoStartOnBoot bool `json:"no-start-on-boot,omitempty"`
+}
+
+func (cfg *ChessConfig) safeZ() float64 {
+	if cfg.SafeZ <= 0 {
+		return defaultSafeZ
+	}
+	return cfg.SafeZ
+}
+
+func (cfg *ChessConfig) motionName() string {
+	if cfg.Motion == "" {
+		return "builtin"
+	}
+	return cfg.Motion
+}
+
+func (cfg *ChessConfig) standardGripper() bool {
+	return cfg.GripperAPI == "standard"
+}
+
+// engineDisabled reports whether engine is "none": no engine process, and
+// the engine picks the first legal move.
+func (cfg *ChessConfig) engineDisabled() bool {
+	return cfg.Engine == "none"
 }
 
 func (cfg *ChessConfig) engine() string {
@@ -159,7 +209,7 @@ func (cfg *ChessConfig) Validate(path string) ([]string, []string, error) {
 		return nil, nil, fmt.Errorf("need a pose-start")
 	}
 
-	deps := []string{cfg.PieceFinder, cfg.Arm, cfg.Gripper, cfg.PoseStart, motion.Named("builtin").String()}
+	deps := []string{cfg.PieceFinder, cfg.Arm, cfg.Gripper, cfg.PoseStart, motion.Named(cfg.motionName()).String()}
 
 	if cfg.Camera != "" {
 		deps = append(deps, cfg.Camera)
@@ -184,6 +234,12 @@ func (cfg *ChessConfig) Validate(path string) ([]string, []string, error) {
 	// service, so a hard dependency would be a cycle.
 	if cfg.StateMachine != "" {
 		optionalDeps = append(optionalDeps, statemachine.Named(cfg.StateMachine).String())
+	}
+
+	switch cfg.GripperAPI {
+	case "", "xarm", "standard":
+	default:
+		return nil, nil, fmt.Errorf("gripper-api must be \"xarm\" or \"standard\", not %q", cfg.GripperAPI)
 	}
 
 	if cfg.CaptureDir != "" {

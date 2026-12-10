@@ -74,6 +74,11 @@ type classifyConfig struct {
 	// flip frame-to-frame. Tune lower (e.g. 110) if light pieces classify as
 	// black; raise if shadows on dark pieces classify as white.
 	BrightnessThreshold float64
+
+	// WhiteNearCamera means the camera looks at the board from white's side
+	// (a1 at the image's bottom-left), rather than the overhead rigs' default
+	// of black's side (a1 at the top-right).
+	WhiteNearCamera bool
 }
 
 func defaultClassifyConfig() classifyConfig {
@@ -104,6 +109,11 @@ type PieceFinderConfig struct {
 	ColorDivergenceGuard    float64 `json:"color-divergence-guard"`    // default 60.0
 	MinTopFootprintMM       float64 `json:"min-top-footprint-mm"`      // default 5.0 mm
 	BrightnessThreshold     float64 `json:"brightness-threshold"`      // default 128.0 (mean RGB)
+
+	// WhiteNearCamera turns the square naming around for a camera on white's
+	// side of the board (e.g. a robot's head camera facing white's pieces).
+	// Default false: a1 is at the image's top-right, as on the overhead rigs.
+	WhiteNearCamera bool `json:"white-near-camera,omitempty"`
 
 	// ColorModel is an optional vision service whose detections override the
 	// per-square color decided by the heuristic classifier. The ML service is
@@ -151,6 +161,7 @@ func (cfg *PieceFinderConfig) toClassifyConfig() classifyConfig {
 	if cfg.BrightnessThreshold > 0 {
 		cc.BrightnessThreshold = cfg.BrightnessThreshold
 	}
+	cc.WhiteNearCamera = cfg.WhiteNearCamera
 	return cc
 }
 
@@ -343,9 +354,25 @@ func mergeMLColors(squares []squareInfo, dets []objectdetection.Detection, cropO
 	}
 }
 
+// boardCorners finds the board's corners in the order computeSquareBounds
+// expects: corners[0]-corners[1] is rank 1 and corners[0]-corners[3] is the
+// h-file. findBoard returns them as top-left, top-right, bottom-right,
+// bottom-left in the image; for a camera on white's side that order is turned
+// half way around.
+func boardCorners(img image.Image, cc classifyConfig) ([]image.Point, error) {
+	corners, err := findBoard(img)
+	if err != nil {
+		return nil, err
+	}
+	if cc.WhiteNearCamera && len(corners) == 4 {
+		corners = []image.Point{corners[2], corners[3], corners[0], corners[1]}
+	}
+	return corners, nil
+}
+
 func findBoardAndPieces(ctx context.Context, srcImg image.Image, pc pointcloud.PointCloud, props camera.Properties, logger logging.Logger, cc classifyConfig) ([]squareInfo, error) {
 
-	corners, err := findBoard(srcImg)
+	corners, err := boardCorners(srcImg, cc)
 	if err != nil {
 		return nil, err
 	}
@@ -375,6 +402,27 @@ func findBoardAndPieces(ctx context.Context, srcImg image.Image, pc pointcloud.P
 		}
 	}
 	span.End()
+
+	// A camera that sees the board from the side (a robot's head) rather than
+	// from overhead gets the oblique classifier: there, square rectangles in
+	// the image don't line up with what's on a square and camera z isn't
+	// height. Overhead rigs see the board within a degree or two of
+	// face-on; the G2 head camera sees it at ~50 degrees.
+	if pl, ok := boardPlaneFor(pc, props, corners); ok && pl.tiltDeg() > obliqueTiltDeg {
+		logger.Debugf("board tilted %.1f deg to the camera, using the oblique classifier", pl.tiltDeg())
+		_, span = trace.StartSpan(ctx, "PieceFinder::findBoardAndPieces::Oblique")
+		cls, cells, err := classifyOblique(pc, srcImg, props, corners, cc)
+		span.End()
+		if err != nil {
+			return nil, err
+		}
+		for i := range squares {
+			col, row := int('h'-squares[i].file), squares[i].rank-1
+			squares[i].color = cls[col][row].color
+			squares[i].pc = cells[col][row]
+		}
+		return squares, nil
+	}
 
 	// Phase 2: single pass through point cloud — call PointToPixel once per point
 	// instead of 64 times (once per square), reducing from O(64N) to O(N)
@@ -932,12 +980,11 @@ func (bc *PieceFinder) diagnose(ctx context.Context, filter string, samples int,
 		return nil, err
 	}
 
-	corners, err := findBoard(img)
+	cc := bc.conf.toClassifyConfig()
+	corners, err := boardCorners(img, cc)
 	if err != nil {
 		return nil, fmt.Errorf("findBoard: %w", err)
 	}
-
-	cc := bc.conf.toClassifyConfig()
 
 	type bucket struct {
 		name   string
@@ -1187,17 +1234,27 @@ func (bc *PieceFinder) CaptureAllFromCamera(ctx context.Context, cameraName stri
 	ret.Objects = make([]*viz.Object, len(squares))
 	ret.Detections = make([]objectdetection.Detection, len(squares)*2)
 
-	eg2, egCtx2 := errgroup.WithContext(ctx)
+	// One frame-system call for the camera's pose in the world, then do every square's
+	// transforms locally. Two RPCs per square (128 per capture, 16 at a time) overran
+	// viam-server's 100-concurrent-request limit on RobotService, which also rejected other
+	// clients' session heartbeats and stopped their bases.
+	camInWorld, err := bc.rfs.TransformPose(ctx,
+		referenceframe.NewPoseInFrame(bc.conf.Input, spatialmath.NewZeroPose()), "world", nil)
+	if err != nil {
+		span2.End()
+		return ret, err
+	}
+	camToWorld := camInWorld.Pose()
+	worldToCam := spatialmath.PoseInverse(camToWorld)
+
+	eg2, _ := errgroup.WithContext(ctx)
 	eg2.SetLimit(16)
 	for i, s := range squares {
 		i, s := i, s
 		eg2.Go(func() error {
-			worldPc, err := bc.rfs.TransformPointCloud(egCtx2, s.pc, bc.conf.Input, "world")
-			if err != nil {
+			worldPc := pointcloud.NewBasicEmpty()
+			if err := pointcloud.ApplyOffset(s.pc, camToWorld, worldPc); err != nil {
 				return err
-			}
-			if worldPc == nil {
-				return fmt.Errorf("why is pc nil")
 			}
 
 			label := fmt.Sprintf("%s-%d", s.name, s.color)
@@ -1212,14 +1269,7 @@ func (bc *PieceFinder) CaptureAllFromCamera(ctx context.Context, cameraName stri
 			ret.Detections[i*2] = objectdetection.NewDetectionWithoutImgBounds(s.originalBounds, 1, label)
 
 			highPointInWorld := GetPickupCenter(o)
-			highPointInCam, err := bc.rfs.TransformPose(egCtx2,
-				referenceframe.NewPoseInFrame("world", spatialmath.NewPoseFromPoint(highPointInWorld)),
-				bc.conf.Input,
-				nil)
-			if err != nil {
-				return err
-			}
-			highPoint := highPointInCam.Pose().Point()
+			highPoint := spatialmath.Compose(worldToCam, spatialmath.NewPoseFromPoint(highPointInWorld)).Point()
 
 			highX, highY, err := bc.props.PointToPixel(r3.Vector{X: highPoint.X, Y: highPoint.Y, Z: highPoint.Z})
 			if err != nil {

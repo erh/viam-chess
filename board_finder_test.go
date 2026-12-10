@@ -244,9 +244,9 @@ func TestFindBoardCorners(t *testing.T) {
 			inputFile: "data/board24.jpg",
 			expectedCorners: []image.Point{
 				{324, 18},   // top-left
-				{1010, 14},   // top-right
+				{1010, 14},  // top-right
 				{1016, 698}, // bottom-right
-				{330, 707}, // bottom-left
+				{330, 707},  // bottom-left
 			},
 			tolerance: 3.5,
 		},
@@ -254,21 +254,76 @@ func TestFindBoardCorners(t *testing.T) {
 			inputFile: "data/board25.jpg",
 			expectedCorners: []image.Point{
 				{324, 18},   // top-left
-				{1010, 14},   // top-right
+				{1010, 14},  // top-right
 				{1016, 698}, // bottom-right
-				{330, 707}, // bottom-left
+				{330, 707},  // bottom-left
 			},
 			tolerance: 3.5,
 		},
 		{
 			inputFile: "data/board26.jpg",
 			expectedCorners: []image.Point{
-				{367, 45},   // top-left
-				{1001, 46},   // top-right
+				{367, 45},  // top-left
+				{1001, 46}, // top-right
 				{993, 676}, // bottom-right
 				{367, 673}, // bottom-left
 			},
 			tolerance: 3.5,
+		},
+		{
+			// AgiBot G2 head camera (640x400), looking down at ~45 degrees from
+			// ~80 cm. Unlike the overhead captures above, the board is small
+			// (~170 px, ~21 px squares), seen in perspective, and surrounded by
+			// carpet, so it goes through findSmallBoard. Its a/b-file bottom
+			// corner is hidden behind the right gripper; BR is where the visible
+			// right edge and bottom edge of the board meet.
+			inputFile: "data/board27.jpg",
+			expectedCorners: []image.Point{
+				{245, 148}, // top-left
+				{402, 141}, // top-right
+				{429, 302}, // bottom-right (occluded, from the visible edges)
+				{243, 312}, // bottom-left
+			},
+			tolerance: 5,
+		},
+		{
+			// Same G2 head camera, robot standing farther back with both arms
+			// raised beside the board: ~18 px squares, board turned ~10 degrees,
+			// all four corners visible. The rectified view's grid fit used to
+			// lock onto the mat's outline here instead of the board's.
+			inputFile: "data/board28.jpg",
+			expectedCorners: []image.Point{
+				{340, 157}, // top-left
+				{477, 175}, // top-right
+				{475, 318}, // bottom-right
+				{309, 284}, // bottom-left
+			},
+			tolerance: 4,
+		},
+		{
+			// Same G2 head camera, robot farther back again: board ~150 px wide,
+			// squares ~16 px across and ~14 px deep, all four corners visible.
+			inputFile: "data/board29.jpg",
+			expectedCorners: []image.Point{
+				{259, 139}, // top-left
+				{387, 131}, // top-right
+				{411, 256}, // bottom-right
+				{256, 267}, // bottom-left
+			},
+			tolerance: 4,
+		},
+		{
+			// G2 at the table Dec 8, default head pose: board ~160 px wide,
+			// rotated ~15 degrees with perspective; a stray X-corner past the
+			// board edge used to stretch the lattice to 8 lines.
+			inputFile: "data/board30.jpg",
+			expectedCorners: []image.Point{
+				{293, 228}, // top-left
+				{408, 249}, // top-right
+				{402, 372}, // bottom-right
+				{245, 332}, // bottom-left
+			},
+			tolerance: 4,
 		},
 	}
 

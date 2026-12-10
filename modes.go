@@ -156,7 +156,7 @@ func (s *viamChessChess) sendEvent(ctx context.Context, event string, payload ma
 	if s.stateMachine == nil {
 		return false, errNoStateMachine
 	}
-	res, err := s.stateMachine.SendEvent(ctx, event, payload, nil)
+	res, err := s.stateMachine.SendEvent(ctx, event, payload, nil, nil)
 	if err != nil {
 		return false, err
 	}
