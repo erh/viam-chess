@@ -11,6 +11,7 @@ import (
 	"go.viam.com/rdk/resource"
 	"go.viam.com/rdk/services/generic"
 	"go.viam.com/rdk/services/task"
+	"go.viam.com/rdk/vision/viscapture"
 )
 
 // Task models. Each is a unit of chess work with an outcome; the state
@@ -44,6 +45,10 @@ type TaskConfig struct {
 	Chess string `json:"chess"`
 	// IntervalMs is how often a watching task looks at the board. Default 1000.
 	IntervalMs int `json:"interval-ms,omitempty"`
+	// MaxScanFailures is how many consecutive board scans may fail before a
+	// watching task gives up with an error, so a dead camera or arm reaches
+	// the state machine instead of being retried forever. Default 30.
+	MaxScanFailures int `json:"max-scan-failures,omitempty"`
 }
 
 // Validate validates the config and declares the chess service dependency.
@@ -59,6 +64,27 @@ func (cfg *TaskConfig) interval() time.Duration {
 		return time.Second
 	}
 	return time.Duration(cfg.IntervalMs) * time.Millisecond
+}
+
+func (cfg *TaskConfig) maxScanFailures() int {
+	if cfg.MaxScanFailures <= 0 {
+		return 30
+	}
+	return cfg.MaxScanFailures
+}
+
+// board is what a task needs from the chess service: the game, the camera
+// and the arm. *viamChessChess implements it; tests substitute a fake.
+type board interface {
+	getGame(ctx context.Context) (*state, error)
+	scanBoard(ctx context.Context) (viscapture.VisCapture, error)
+	checkPositionForMoves(ctx context.Context, all viscapture.VisCapture) (*chess.Move, error)
+	refreshBoardCache(ctx context.Context, all viscapture.VisCapture) error
+	setNeedsFix(v bool, reason string)
+	makeAMove(ctx context.Context, doSanityCheck bool) (*chess.Move, error)
+	goToStart(ctx context.Context) error
+	resetBoard(ctx context.Context) error
+	invalidateBoardCache()
 }
 
 type taskBody func(t *chessTask, ctx context.Context, input map[string]interface{}, report task.ProgressFunc) (task.Result, error)
@@ -81,13 +107,15 @@ func init() {
 	}
 }
 
-// chessTask is a task bound to a chess service in the same module.
+// chessTask is a task bound to a chess service in the same module. chess
+// serializes the task against manual commands; board does the work.
 type chessTask struct {
 	resource.Named
 	*task.Runner
 	logger logging.Logger
 	conf   *TaskConfig
 	chess  *viamChessChess
+	board  board
 }
 
 func newChessTask(deps resource.Dependencies, conf resource.Config, logger logging.Logger, body taskBody) (task.Service, error) {
@@ -103,7 +131,7 @@ func newChessTask(deps resource.Dependencies, conf resource.Config, logger loggi
 	if !ok {
 		return nil, fmt.Errorf("chess %q must be an %s service in this module, got %T", cfg.Chess, ChessModel, res)
 	}
-	t := &chessTask{Named: conf.ResourceName().AsNamed(), logger: logger, conf: cfg, chess: chessSvc}
+	t := &chessTask{Named: conf.ResourceName().AsNamed(), logger: logger, conf: cfg, chess: chessSvc, board: chessSvc}
 	t.Runner = task.NewRunner(func(ctx context.Context, input map[string]interface{}, report task.ProgressFunc) (task.Result, error) {
 		return body(t, ctx, input, report)
 	})
@@ -125,22 +153,48 @@ func (t *chessTask) sleep(ctx context.Context) error {
 	}
 }
 
+// scanFailures counts consecutive failed board scans. A single failure is
+// transient (log it and try again); max-scan-failures in a row is a fault.
+type scanFailures struct {
+	n   int
+	max int
+}
+
+// fail records a failure and returns the error to fault with, or nil while
+// the task should keep retrying.
+func (f *scanFailures) fail(err error) error {
+	f.n++
+	if f.n >= f.max {
+		return fmt.Errorf("board scan failed %d times in a row: %w", f.n, err)
+	}
+	return nil
+}
+
+func (f *scanFailures) reset() { f.n = 0 }
+
 // watchBoard is the passive loop: home the arm so the camera is clear,
 // capture, refresh the snapshot, repeat until cancelled. It never moves a
-// piece. A failed home or capture is transient: log it and try again.
+// piece. A failed home or capture is transient: log it and try again, up to
+// max-scan-failures in a row.
 func (t *chessTask) watchBoard(ctx context.Context, input map[string]interface{}, report task.ProgressFunc) (task.Result, error) {
+	failures := scanFailures{max: t.conf.maxScanFailures()}
 	for {
 		t.chess.doCommandLock.Lock()
-		all, err := t.chess.scanBoard(ctx)
+		all, err := t.board.scanBoard(ctx)
 		if err == nil {
-			t.chess.setNeedsFix(false, "")
-			if err := t.chess.refreshBoardCache(ctx, all); err != nil {
+			failures.reset()
+			t.board.setNeedsFix(false, "")
+			if err := t.board.refreshBoardCache(ctx, all); err != nil {
 				t.logger.Warnf("watch-board: cache refresh failed: %v", err)
 			}
 		} else if ctx.Err() == nil {
 			t.logger.Warnf("watch-board: scan failed (tick lost): %v", err)
+			err = failures.fail(err)
 		}
 		t.chess.doCommandLock.Unlock()
+		if err != nil {
+			return task.Result{}, err
+		}
 		report(task.Progress{Message: "watching the board"})
 		if err := t.sleep(ctx); err != nil {
 			return task.Result{}, err
@@ -154,9 +208,10 @@ func (t *chessTask) watchBoard(ctx context.Context, input map[string]interface{}
 // reconciled with the game sets needs_fix and keeps waiting.
 func (t *chessTask) waitHumanMove(ctx context.Context, input map[string]interface{}, report task.ProgressFunc) (task.Result, error) {
 	side := robotSide(input)
+	failures := scanFailures{max: t.conf.maxScanFailures()}
 	for {
 		t.chess.doCommandLock.Lock()
-		res, done, err := t.detectHumanMove(ctx, side)
+		res, done, err := t.detectHumanMove(ctx, side, &failures)
 		t.chess.doCommandLock.Unlock()
 		if err != nil {
 			return task.Result{}, err
@@ -171,8 +226,8 @@ func (t *chessTask) waitHumanMove(ctx context.Context, input map[string]interfac
 	}
 }
 
-func (t *chessTask) detectHumanMove(ctx context.Context, side chess.Color) (task.Result, bool, error) {
-	theState, err := t.chess.getGame(ctx)
+func (t *chessTask) detectHumanMove(ctx context.Context, side chess.Color, failures *scanFailures) (task.Result, bool, error) {
+	theState, err := t.board.getGame(ctx)
 	if err != nil {
 		return task.Result{}, false, err
 	}
@@ -183,30 +238,31 @@ func (t *chessTask) detectHumanMove(ctx context.Context, side chess.Color) (task
 		return gameResult(OutcomeEngineTurn, theState, nil), true, nil
 	}
 
-	all, err := t.chess.scanBoard(ctx)
+	all, err := t.board.scanBoard(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return task.Result{}, false, err
 		}
 		t.logger.Warnf("wait-human-move: scan failed (tick lost): %v", err)
-		return task.Result{}, false, nil
+		return task.Result{}, false, failures.fail(err)
 	}
-	m, err := t.chess.checkPositionForMoves(ctx, all)
+	failures.reset()
+	m, err := t.board.checkPositionForMoves(ctx, all)
 	if err != nil {
 		// The board can't be mapped to a legal move (illegal/scrambled, or a
 		// transient capture hiccup): surface needs_fix and wait for a human.
-		t.chess.setNeedsFix(true, err.Error())
+		t.board.setNeedsFix(true, err.Error())
 	} else {
-		t.chess.setNeedsFix(false, "")
+		t.board.setNeedsFix(false, "")
 	}
-	if err := t.chess.refreshBoardCache(ctx, all); err != nil {
+	if err := t.board.refreshBoardCache(ctx, all); err != nil {
 		t.logger.Warnf("wait-human-move: cache refresh failed: %v", err)
 	}
 	if m == nil {
 		return task.Result{}, false, nil
 	}
 	t.logger.Infof("detected human move %s", m.String())
-	theState, err = t.chess.getGame(ctx)
+	theState, err = t.board.getGame(ctx)
 	if err != nil {
 		return task.Result{}, false, err
 	}
@@ -250,7 +306,7 @@ func (t *chessTask) engineMove(ctx context.Context, input map[string]interface{}
 func (t *chessTask) tryEngineMove(
 	ctx context.Context, side chess.Color, sanity bool, report task.ProgressFunc,
 ) (task.Result, bool, error) {
-	theState, err := t.chess.getGame(ctx)
+	theState, err := t.board.getGame(ctx)
 	if err != nil {
 		return task.Result{}, false, err
 	}
@@ -270,20 +326,20 @@ func (t *chessTask) tryEngineMove(
 	firstPly := len(theState.game.Moves()) == 0
 	// Detached: a cancellation (pause, mode switch) lets the in-flight move
 	// finish; aborting mid-reach would drop a piece.
-	m, err := t.chess.makeAMove(context.WithoutCancel(ctx), sanity || firstPly)
+	m, err := t.board.makeAMove(context.WithoutCancel(ctx), sanity || firstPly)
 	if err != nil {
 		if isExecFailure(err) {
 			return task.Result{}, false, err
 		}
 		// Non-exec: the board isn't set up as the game expects. Wait and prompt.
-		t.chess.setNeedsFix(true, err.Error())
+		t.board.setNeedsFix(true, err.Error())
 		return task.Result{}, false, nil
 	}
-	t.chess.setNeedsFix(false, "")
-	if all, err := t.chess.scanBoard(ctx); err == nil {
-		_ = t.chess.refreshBoardCache(ctx, all)
+	t.board.setNeedsFix(false, "")
+	if all, err := t.board.scanBoard(ctx); err == nil {
+		_ = t.board.refreshBoardCache(ctx, all)
 	}
-	theState, err = t.chess.getGame(ctx)
+	theState, err = t.board.getGame(ctx)
 	if err != nil {
 		return task.Result{}, false, err
 	}
@@ -301,7 +357,7 @@ func (t *chessTask) tryEngineMove(
 func (t *chessTask) home(ctx context.Context, input map[string]interface{}, report task.ProgressFunc) (task.Result, error) {
 	t.chess.doCommandLock.Lock()
 	defer t.chess.doCommandLock.Unlock()
-	if err := t.chess.goToStart(ctx); err != nil {
+	if err := t.board.goToStart(ctx); err != nil {
 		return task.Result{}, err
 	}
 	return task.Done(nil), nil
@@ -313,10 +369,10 @@ func (t *chessTask) resetBoard(ctx context.Context, input map[string]interface{}
 	t.chess.doCommandLock.Lock()
 	defer t.chess.doCommandLock.Unlock()
 	report(task.Progress{Message: "resetting the board"})
-	if err := t.chess.resetBoard(ctx); err != nil {
+	if err := t.board.resetBoard(ctx); err != nil {
 		return task.Result{}, err
 	}
-	t.chess.invalidateBoardCache()
+	t.board.invalidateBoardCache()
 	return task.Done(nil), nil
 }
 

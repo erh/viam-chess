@@ -190,6 +190,7 @@ Each task model takes the same attributes:
 | --- | --- | --- | --- |
 | `chess` | string | — | name of the `chess` service the task drives (required; must be in this module) |
 | `interval-ms` | int | `1000` | how often a watching task (`watch-board`, `wait-human-move`, and `engine-move` while it waits for the board) looks at the board |
+| `max-scan-failures` | int | `30` | how many consecutive board scans (home the arm, capture) may fail before `watch-board` or `wait-human-move` gives up with an error, so a dead camera or arm reaches the state machine's error handling instead of being retried forever |
 
 Task inputs come from the state machine (`"input"` on the state's task):
 
@@ -225,6 +226,31 @@ the machine directly with its own API (`SendEvent`, `GetState`, `GetHistory`,
 `{"auto": bool}` commands, which send the matching event. A pause lets the
 move in flight finish before the next state enters, so the machine's
 `cancel_timeout` is set generously (90 s).
+
+Two guarantees the old hard-coded modes gave are now split between the code
+and the machine definition:
+
+* **Resuming from `error` requires an intact saved game.** The `chess`
+  service enforces this itself: `{"mode": N}` (and `auto`) from `error` to
+  anything but `start` fails if the game file cannot be read. Events sent to
+  the machine directly bypass this check.
+* **`start` wipes the game.** That is the `wipe` command in the `start`
+  state of `examples/config1.json`, not code. A hand-written machine must do
+  its own wipe (or deliberately keep the game) on entering its start state.
+
+**Manual commands while a mode is running.** `move`, `go`, `undo`, `reset`
+and `play-fen` take the same lock as the tasks, so they never interleave with
+a task's arm motion; they run between ticks. They do, however, change the
+game under the running task: a manual `go` during `vs_human` plays the
+engine's move, after which `wait-human-move` sees it is the human's turn
+again and keeps waiting. `reset` returns the machine to `start`. Pause
+(`{"mode": 1}`) first if you want the board to yourself.
+
+**At boot** the `chess` service comes up before the machine (the tasks
+depend on it), so until the optional dependency resolves `mode` reads `0`,
+`mode`/`auto` commands fail, and `mode-status` and `board-snapshot` report
+`"state_machine": "pending"` rather than `"ready"` (or `"none"` when no
+machine is configured). Clients polling at boot should wait for `ready`.
 
 ### Engine strength
 
@@ -276,7 +302,7 @@ exactly one of the keys below per call. Squares are lowercase algebraic
 | `difficulty` | `<int>` | Change engine strength at runtime to a target Elo. See [Engine strength](#engine-strength). Returns `{"difficulty": <applied-elo>}`. |
 | `hover` | `"<sq>"` | Move the gripper to ~100 mm above the given square's pickup point and stay there. Does not return home. |
 | `mode` | `0`–`4` | Send the state machine the event for that mode (`0` start, `1` pause, `2` vs human, `3` vs self, `4` teaching); see [Modes](#modes). Errors if the machine has no transition for it from its current state. |
-| `mode-status` | `true` | Return `mode`, `mode_name`, `game_over`, `needs_fix`, and the machine's `state` path and `status`. No camera read. |
+| `mode-status` | `true` | Return `mode`, `mode_name`, `game_over`, `needs_fix`, `state_machine` (`none`, `pending`, `ready`; see [Modes](#modes)) and the machine's `state` path and `status`. No camera read. |
 | `auto` | `true` / `false` | Legacy: `true` starts (or resumes) `vs_human`, `false` pauses it. Returns `{"auto": <bool>}`. |
 | `set-announce` | `true` / `false` | Enable/disable dispatching `move_made` events to `on_move_target`. Returns `{"announce": <bool>}`. |
 | `play-fen` | `"<path>"` | Wipe state, then replay every move from a PGN file at the given path. |
@@ -297,6 +323,7 @@ exactly one of the keys below per call. Squares are lowercase algebraic
 | `auto` | whether the robot is in `vs_human` |
 | `game_over` | whether the machine is parked in `game_over` |
 | `needs_fix` | the board cannot be reconciled with the game; a human should look |
+| `state_machine` | `none`, `pending` (configured but not resolved yet, see [Modes](#modes)) or `ready` |
 | `captured_at_ms` | capture time (Unix ms) |
 | `event` | highest-priority active event: `checkmate`, `stalemate`, `draw`, `check`, or `none` |
 | `outcome` | `in_progress`, `white_won`, `black_won`, or `draw` |

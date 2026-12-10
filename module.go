@@ -52,8 +52,6 @@ type viamChessChess struct {
 	logger logging.Logger
 	conf   *ChessConfig
 
-	cancelFunc func()
-
 	pieceFinder vision.Service
 	arm         arm.Arm
 	gripper     gripper.Gripper
@@ -138,14 +136,11 @@ func NewChess(ctx context.Context, deps resource.Dependencies, name resource.Nam
 
 	var err error
 
-	_, cancelFunc := context.WithCancel(context.Background())
-
 	s := &viamChessChess{
-		name:       name,
-		logger:     logger,
-		conf:       conf,
-		cancelFunc: cancelFunc,
-		squareXY:   make(map[string]r3.Vector),
+		name:     name,
+		logger:   logger,
+		conf:     conf,
+		squareXY: make(map[string]r3.Vector),
 	}
 
 	s.pieceFinder, err = vision.FromProvider(deps, conf.PieceFinder)
@@ -240,7 +235,6 @@ func NewChess(ctx context.Context, deps resource.Dependencies, name resource.Nam
 	}
 
 	if _, err := s.applyElo(conf.initialElo()); err != nil {
-		s.cancelFunc()
 		return nil, fmt.Errorf("applying initial elo: %w", err)
 	}
 
@@ -277,8 +271,6 @@ func (s *viamChessChess) Name() resource.Name {
 
 func (s *viamChessChess) Close(ctx context.Context) error {
 	var err error
-
-	s.cancelFunc()
 
 	if s.engine != nil {
 		err = multierr.Combine(err, s.engine.Close())

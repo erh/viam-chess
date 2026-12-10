@@ -281,8 +281,8 @@ cache and command lock):
 
 | Task | Runs | Outcomes |
 |------|------|----------|
-| `watch-board` | home the arm → capture → refresh the snapshot, every `interval-ms`, forever | — (cancelled when its state is left) |
-| `wait-human-move` | the same scan, plus human-move detection, until a move is registered | `moved`, `engine_turn` (it is already the robot's turn), `game_over` |
+| `watch-board` | home the arm → capture → refresh the snapshot, every `interval-ms`, forever | — (cancelled when its state is left); `error` after `max-scan-failures` consecutive failed scans |
+| `wait-human-move` | the same scan, plus human-move detection, until a move is registered | `moved`, `engine_turn` (it is already the robot's turn), `game_over`; `error` after `max-scan-failures` consecutive failed scans |
 | `engine-move` | one engine move on the physical board | `done`, `game_over` |
 | `home` | `goToStart` | `done` |
 | `reset-board` | the full physical reset | `done` |
@@ -690,6 +690,7 @@ Toggle at runtime with `set-announce`.
 | Field | Default | Notes |
 |-------|---------|-------|
 | `interval-ms` | `1000` | Scan cadence of the watching tasks |
+| `max-scan-failures` | `30` | Consecutive failed scans before a watching task faults, so a dead camera reaches the machine's error handling |
 
 Inputs come from the machine definition: `side` (`"black"`) on
 `wait-human-move` and `engine-move`; `sanity_check` on `engine-move`.

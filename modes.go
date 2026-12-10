@@ -111,6 +111,29 @@ func eventForMode(to Mode) (string, error) {
 
 var errNoStateMachine = errors.New("no state-machine configured; modes are driven by the state machine service")
 
+// State machine readiness, reported as state_machine in mode-status and the
+// board snapshot so a client polling at boot can tell "no machine" from
+// "machine not resolved yet".
+const (
+	StateMachineNone    = "none"
+	StateMachinePending = "pending"
+	StateMachineReady   = "ready"
+)
+
+// stateMachineStatus reports whether the machine dependency is configured
+// and resolved. Until the optional dependency resolves (AlwaysRebuild re-runs
+// the constructor once it does), the mode reads START and mode commands fail.
+func (s *viamChessChess) stateMachineStatus() string {
+	switch {
+	case s.conf == nil || s.conf.StateMachine == "":
+		return StateMachineNone
+	case s.stateMachine == nil:
+		return StateMachinePending
+	default:
+		return StateMachineReady
+	}
+}
+
 // machineState reads the state machine, if one is configured.
 func (s *viamChessChess) machineState(ctx context.Context) (statemachine.State, error) {
 	if s.stateMachine == nil {
@@ -173,6 +196,13 @@ func (s *viamChessChess) setMode(ctx context.Context, to Mode) (map[string]inter
 		return nil, err
 	}
 	from := s.currentMode(ctx)
+	// Resuming from ERROR needs the saved game to be intact; only a fresh
+	// start may proceed without it.
+	if from == ModeError && to != ModeStart {
+		if _, err := s.getGame(ctx); err != nil {
+			return nil, fmt.Errorf("cannot resume from ERROR: game state not intact: %w", err)
+		}
+	}
 	handled, err := s.sendEvent(ctx, event, nil)
 	if err != nil {
 		return nil, err

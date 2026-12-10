@@ -54,6 +54,7 @@ func (s *viamChessChess) DoCommand(ctx context.Context, cmdMap map[string]interf
 				"auto":            auto,
 				"game_over":       gameOver,
 				"needs_fix":       s.boardCache.needsFix,
+				"state_machine":   s.stateMachineStatus(),
 				"captured_at_ms":  s.boardCache.capturedAt.UnixMilli(),
 				"event":           s.boardCache.gameEvents.Event,
 				"outcome":         s.boardCache.gameEvents.Outcome,
@@ -97,6 +98,8 @@ func (s *viamChessChess) DoCommand(ctx context.Context, cmdMap map[string]interf
 			"mode_name": mode.String(),
 			"game_over": gameOver,
 			"needs_fix": s.getNeedsFix(),
+			// "none", "pending" (configured, not resolved yet) or "ready".
+			"state_machine": s.stateMachineStatus(),
 		}
 		if st, err := s.machineState(ctx); err == nil {
 			path := make([]interface{}, len(st.Path))
